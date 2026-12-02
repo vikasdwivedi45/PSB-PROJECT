@@ -1,0 +1,18 @@
+assemble:
+  - from: assests
+    into: static
+  - from: index.html
+    into: static
+
+circulars-listing:
+  name: Circulars Listing
+  type: customElement
+  htmlElementName: circulars-listing
+  friendlyURLMapping: circulars-listing
+  instanceable: false
+  portletCategoryName: category.client-extensions
+  cssURLs:
+    - style.css
+  urls:
+    - index.js
+  useESM: true

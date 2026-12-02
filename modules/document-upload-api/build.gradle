@@ -1,0 +1,14 @@
+
+dependencies {
+    compileOnly group: "com.liferay.portal",
+        name: "release.dxp.api"
+        
+        compileInclude group: "org.apache.pdfbox",
+        name: "pdfbox",
+        version: "3.0.8"
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}

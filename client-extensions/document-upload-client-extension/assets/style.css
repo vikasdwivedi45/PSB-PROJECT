@@ -1,0 +1,383 @@
+
+document-upload {
+    display: block;
+    width: 100%;
+    font-family: Arial, Helvetica, sans-serif;
+    color: #243247;
+}
+
+document-upload,
+document-upload * {
+    box-sizing: border-box;
+}
+
+document-upload .psb-upload {
+    width: 100%;
+    min-height: 100%;
+    padding: 30px 18px;
+    background: #f1f4f8;
+}
+
+document-upload .psb-container {
+    width: 100%;
+    max-width: 1150px;
+    margin: 0 auto;
+}
+
+document-upload .psb-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 30px 36px;
+    color: #fff;
+    background: linear-gradient(120deg, #092e59, #174f86);
+    border-radius: 10px 10px 0 0;
+    box-shadow: 0 5px 18px rgba(15, 40, 70, 0.12);
+}
+
+document-upload .psb-brand {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+}
+
+document-upload .psb-logo {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 68px;
+    min-width: 68px;
+    height: 68px;
+    color: #123b70;
+    background: #fff;
+    border-radius: 9px;
+    font-size: 22px;
+    font-weight: 800;
+}
+
+document-upload .psb-header-label {
+    margin-bottom: 8px;
+    color: #dbeafe;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.6px;
+}
+
+document-upload .psb-header h1 {
+    margin: 0 0 7px;
+    color: #fff;
+    font-size: 25px;
+    font-weight: 700;
+    line-height: 1.3;
+}
+
+document-upload .psb-header p {
+    margin: 0;
+    color: #dce8f5;
+    font-size: 14px;
+}
+
+document-upload .psb-header-icon {
+    font-size: 45px;
+    opacity: 0.9;
+}
+
+document-upload .psb-card {
+    padding: 34px;
+    background: #fff;
+    border: 1px solid #e1e7ef;
+    border-top: 0;
+    border-radius: 0 0 10px 10px;
+    box-shadow: 0 8px 25px rgba(15, 40, 70, 0.06);
+}
+
+document-upload .psb-section-heading {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin: 4px 0 22px;
+}
+
+document-upload .psb-section-number {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    color: #fff;
+    background: #123b70;
+    border-radius: 7px;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+document-upload .psb-section-heading h2 {
+    margin: 0 0 5px;
+    color: #123b70;
+    font-size: 19px;
+    font-weight: 700;
+}
+
+document-upload .psb-section-heading p {
+    margin: 0;
+    color: #718096;
+    font-size: 13px;
+}
+
+document-upload .psb-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 22px 28px;
+}
+
+document-upload .psb-field {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+document-upload .psb-full {
+    grid-column: 1 / -1;
+}
+
+document-upload .psb-field label {
+    margin-bottom: 9px;
+    color: #293b52;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+document-upload .psb-field input,
+document-upload .psb-field select {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    min-height: 46px;
+    padding: 11px 13px;
+    color: #26384f;
+    background: #fff;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 14px;
+    outline: none;
+    transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+document-upload .psb-field input:focus,
+document-upload .psb-field select:focus {
+    border-color: #1d5c9e;
+    box-shadow: 0 0 0 3px rgba(29, 92, 158, 0.12);
+}
+
+document-upload .psb-field input[readonly] {
+    color: #475569;
+    background: #f1f5f9;
+    cursor: not-allowed;
+}
+
+document-upload .psb-field input[type="file"] {
+    padding: 8px;
+    cursor: pointer;
+}
+
+document-upload .psb-field small {
+    margin-top: 7px;
+    color: #718096;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+document-upload .psb-divider {
+    height: 1px;
+    margin: 30px 0;
+    background: #e5eaf0;
+}
+
+document-upload .psb-message {
+    display: none;
+    margin-top: 23px;
+    padding: 14px 16px;
+    border-radius: 6px;
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+document-upload .psb-message:not(:empty) {
+    display: block;
+}
+
+document-upload .psb-message.success {
+    color: #166534;
+    background: #dcfce7;
+    border: 1px solid #bbf7d0;
+}
+
+document-upload .psb-message.error {
+    color: #991b1b;
+    background: #fee2e2;
+    border: 1px solid #fecaca;
+}
+
+document-upload .psb-message.info {
+    color: #1e40af;
+    background: #dbeafe;
+    border: 1px solid #bfdbfe;
+}
+
+document-upload .psb-progress-container {
+    display: none;
+    margin-top: 22px;
+}
+
+document-upload .psb-progress-container.visible {
+    display: block;
+}
+
+document-upload .psb-progress-label {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 9px;
+    color: #475569;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+document-upload .psb-progress-track {
+    width: 100%;
+    height: 9px;
+    overflow: hidden;
+    background: #e2e8f0;
+    border-radius: 10px;
+}
+
+document-upload .psb-progress-bar {
+    width: 0;
+    height: 100%;
+    background: #174f86;
+    border-radius: 10px;
+    transition: width 0.3s ease;
+}
+
+document-upload .psb-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 14px;
+    margin-top: 30px;
+}
+
+document-upload .psb-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    min-width: 135px;
+    min-height: 46px;
+    padding: 12px 24px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+document-upload .psb-btn-primary {
+    color: #fff;
+    background: #123b70;
+}
+
+document-upload .psb-btn-primary:hover {
+    background: #092e59;
+    box-shadow: 0 4px 12px rgba(18, 59, 112, 0.2);
+}
+
+document-upload .psb-btn-secondary {
+    color: #334155;
+    background: #fff;
+    border-color: #cbd5e1;
+}
+
+document-upload .psb-btn-secondary:hover {
+    background: #f1f5f9;
+    border-color: #94a3b8;
+}
+
+document-upload .psb-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+document-upload .psb-footer {
+    padding: 22px 10px 5px;
+    color: #718096;
+    text-align: center;
+    font-size: 12px;
+}
+
+@media (max-width: 768px) {
+    document-upload .psb-upload {
+        padding: 14px 8px;
+    }
+
+    document-upload .psb-header {
+        padding: 22px 18px;
+    }
+
+    document-upload .psb-header h1 {
+        font-size: 20px;
+    }
+
+    document-upload .psb-header-icon {
+        display: none;
+    }
+
+    document-upload .psb-card {
+        padding: 22px 17px;
+    }
+
+    document-upload .psb-grid {
+        grid-template-columns: 1fr;
+        gap: 18px;
+    }
+
+    document-upload .psb-full {
+        grid-column: auto;
+    }
+}
+
+@media (max-width: 480px) {
+    document-upload .psb-brand {
+        align-items: flex-start;
+        gap: 12px;
+    }
+
+    document-upload .psb-logo {
+        width: 48px;
+        min-width: 48px;
+        height: 48px;
+        font-size: 16px;
+    }
+
+    document-upload .psb-header h1 {
+        font-size: 18px;
+    }
+
+    document-upload .psb-header-label {
+        font-size: 9px;
+    }
+
+    document-upload .psb-section-heading h2 {
+        font-size: 17px;
+    }
+
+    document-upload .psb-actions {
+        flex-direction: column-reverse;
+    }
+
+    document-upload .psb-btn {
+        width: 100%;
+    }
+}

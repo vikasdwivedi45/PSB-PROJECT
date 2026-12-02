@@ -1,0 +1,17 @@
+
+assemble:
+  - from: assets
+    into: static
+
+document-upload:
+  name: Document Upload
+  type: customElement
+  htmlElementName: document-upload
+  friendlyURLMapping: document-upload
+  instanceable: false
+  portletCategoryName: category.client-extensions
+  cssURLs:
+    - style.css
+  urls:
+    - index.js
+  useESM: true
