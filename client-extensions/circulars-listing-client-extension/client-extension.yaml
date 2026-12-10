@@ -1,5 +1,13 @@
 assemble:
-  - from: assests
+  - from: assests/index.js
+    into: static
+  - from: assests/master.js
+    into: static
+  - from: assests/monthly.js
+    into: static
+  - from: assests/week.js
+    into: static
+  - from: assests/style.css
     into: static
   - from: index.html
     into: static

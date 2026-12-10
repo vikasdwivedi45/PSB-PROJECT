@@ -10,6 +10,13 @@ class DocumentUpload extends HTMLElement {
         this.departments = [];
         this.circularMenus = [];
         this.selectedCircularMenu = null;
+        this.annexureFolders = [];
+        this.annexureFiles = [];
+        this.existingAnnexureFiles = [];
+        this.removedAnnexureFiles = [];
+        this.draftRecord = null;
+        this.saveCompleted = false;
+        this.lastSavedStatus = "";
         this.requestSequence = 0;
         this.messageTimeout = null;
 
@@ -22,7 +29,34 @@ class DocumentUpload extends HTMLElement {
     connectedCallback() {
         this.render();
         this.attachEvents();
-        this.loadDepartments().then(() => this.loadCircularMenus());
+        this.toggleImportantDates(false);
+        this.initializeForm();
+    }
+
+    async initializeForm() {
+        const importantCheckbox = this.getElement("#important");
+
+        if (this.draftRecord) {
+            importantCheckbox.disabled = true;
+        }
+
+        try {
+            await this.loadDepartments();
+            await this.loadCircularMenus();
+
+            if (this.draftRecord) {
+                await this.populateDraftRecord();
+            }
+        }
+        finally {
+            if (this.isConnected) {
+                importantCheckbox.disabled = false;
+                this.toggleImportantDates(
+                    importantCheckbox.checked,
+                    true
+                );
+            }
+        }
     }
 
     getCurrentDate() {
@@ -32,6 +66,77 @@ class DocumentUpload extends HTMLElement {
         const day = String(date.getDate()).padStart(2, "0");
 
         return `${day}-${month}-${date.getFullYear()}`;
+    }
+
+    getCurrentISODate() {
+        const parts = new Intl.DateTimeFormat("en-US", {
+            timeZone: "Asia/Kolkata",
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit"
+        }).formatToParts(new Date());
+        const part = (type) =>
+            parts.find((item) => item.type === type).value;
+
+        return `${part("year")}-${part("month")}-${part("day")}`;
+    }
+
+    normalizeObjectDate(value) {
+        const date = String(value || "").trim();
+        const isoMatch = /^(\d{4}-\d{2}-\d{2})/.exec(date);
+
+        if (isoMatch) {
+            return isoMatch[1];
+        }
+
+        const displayMatch = /^(\d{2})-(\d{2})-(\d{4})$/.exec(date);
+
+        return displayMatch ?
+            `${displayMatch[3]}-${displayMatch[2]}-${displayMatch[1]}` :
+            "";
+    }
+
+    isEnabled(value) {
+        return value === true ||
+            ["true", "yes", "1"].includes(
+                String(value).toLowerCase()
+            );
+    }
+
+    getRecordStatus(record) {
+        const status = record && record.circularStatus;
+
+        if (status && typeof status === "object") {
+            return String(status.key || status.name || "")
+                .trim()
+                .toLowerCase();
+        }
+
+        return String(status || "").trim().toLowerCase();
+    }
+
+    toggleImportantDates(isImportant, preserveExisting = false) {
+        const fields = this.getElement("#important-date-fields");
+        const fromDate = this.getElement("#importantFromDate");
+        const toDate = this.getElement("#importantToDate");
+
+        fields.hidden = !isImportant;
+        fields.setAttribute("aria-hidden", String(!isImportant));
+        fromDate.disabled = true;
+        toDate.disabled = !isImportant;
+        toDate.required = isImportant;
+        toDate.min = this.getCurrentISODate();
+
+        if (!isImportant) {
+            fromDate.value = "";
+            toDate.value = "";
+
+            return;
+        }
+
+        if (!preserveExisting || !fromDate.value) {
+            fromDate.value = this.getCurrentISODate();
+        }
     }
 
     render() {
@@ -221,27 +326,97 @@ class DocumentUpload extends HTMLElement {
                     box-shadow: 0 0 0 3px rgba(23, 129, 91, 0.13);
                 }
 
-                input[type="file"] {
-                    padding: 7px;
-                    color: #52645a;
-                    font-size: 12px;
-                }
-
                 input[type="hidden"] {
                     display: none;
                 }
 
-                input[type="file"]::file-selector-button {
+                .file-picker {
+                    position: relative;
+                    display: flex;
+                    align-items: center;
+                    min-height: 46px;
+                    padding: 7px;
+                    border: 1px solid #d5e0d8;
+                    border-radius: 6px;
+                    background: #fff;
+                }
+
+                .file-picker:focus-within {
+                    border-color: #17815b;
+                    box-shadow: 0 0 0 3px rgba(23, 129, 91, 0.13);
+                }
+
+                .file-picker input[type="file"] {
+                    position: absolute;
+                    width: 1px;
+                    height: 1px;
+                    min-height: 0;
+                    padding: 0;
+                    margin: -1px;
+                    border: 0;
+                    background: transparent;
+                    overflow: hidden;
+                    clip: rect(0, 0, 0, 0);
+                    clip-path: inset(50%);
+                    white-space: nowrap;
+                }
+
+                .file-picker-name,
+                .existing-file {
+                    flex: 1;
+                    min-width: 0;
+                    overflow: hidden;
+                    font-size: 12px;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                }
+
+                .file-picker-name {
+                    color: #52645a;
+                }
+
+                .file-picker .file-picker-button {
+                    display: inline-flex;
+                    flex: 0 0 auto;
+                    align-items: center;
+                    justify-content: center;
+                    min-height: 0;
+                    margin: 0;
                     margin-right: 10px;
                     padding: 7px 11px;
-                    border: 0;
                     border-radius: 4px;
                     color: #fff;
                     background: var(--psb-green);
-                    font-family: inherit;
                     font-size: 12px;
                     font-weight: 600;
+                    line-height: normal;
                     cursor: pointer;
+                }
+
+                .file-picker .file-picker-button:hover {
+                    background: #064432;
+                }
+
+                .existing-file {
+                    margin: 0;
+                }
+
+                .existing-file a {
+                    display: block;
+                    overflow: hidden;
+                    color: #52645a;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                }
+
+                .existing-file a[aria-disabled="true"] {
+                    cursor: default;
+                    text-decoration: none;
+                }
+
+                .file-picker-name[hidden],
+                .existing-file[hidden] {
+                    display: none;
                 }
 
                 .field-hint {
@@ -265,6 +440,83 @@ class DocumentUpload extends HTMLElement {
                     border: 1px solid #e0e9e2;
                     border-radius: 8px;
                     background: #f7faf7;
+                }
+
+                .important-date-fields {
+                    display: grid;
+                    grid-column: 1 / -1;
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
+                    gap: 20px 26px;
+                }
+
+                .important-date-fields[hidden] {
+                    display: none;
+                }
+
+                .annexure-group {
+                    grid-column: 1 / -1;
+                }
+
+                .annexure-folder-message {
+                    margin: 6px 0 0;
+                    color: #78877e;
+                    font-size: 11px;
+                }
+
+                .annexure-folder-message-error {
+                    color: #9e3028;
+                }
+
+                .annexure-files-list {
+                    display: grid;
+                    gap: 7px;
+                    margin-top: 9px;
+                }
+
+                .annexure-file-row {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 12px;
+                    min-width: 0;
+                    padding: 8px 10px;
+                    border: 1px solid #dce5df;
+                    border-radius: 6px;
+                    background: #fff;
+                    color: #385446;
+                    font-size: 12px;
+                }
+
+                .annexure-file-info {
+                    min-width: 0;
+                    overflow-wrap: anywhere;
+                }
+
+                .annexure-file-folder {
+                    margin-right: 7px;
+                    color: #075b43;
+                    font-weight: 700;
+                }
+
+                .annexure-remove {
+                    display: inline-flex;
+                    flex: 0 0 auto;
+                    align-items: center;
+                    justify-content: center;
+                    width: 28px;
+                    min-width: 28px;
+                    min-height: 28px;
+                    padding: 0;
+                    border: 1px solid #e6c6c3;
+                    border-radius: 50%;
+                    color: #9e3028;
+                    background: #fff;
+                    font-size: 18px;
+                    line-height: 1;
+                }
+
+                .annexure-remove:hover {
+                    background: #fff3f1;
                 }
 
                 .flags-heading {
@@ -338,6 +590,16 @@ class DocumentUpload extends HTMLElement {
                     box-shadow: 0 4px 10px rgba(7, 91, 67, 0.16);
                 }
 
+                #saveDraftButton {
+                    color: var(--psb-green);
+                    background: #fff;
+                    border-color: var(--psb-green);
+                }
+
+                #saveDraftButton:hover {
+                    background: #f1f7f2;
+                }
+
                 #submitButton:hover {
                     background: #064432;
                     transform: translateY(-1px);
@@ -352,6 +614,23 @@ class DocumentUpload extends HTMLElement {
                 #resetButton:hover {
                     border-color: #9eb4a4;
                     background: #f4f8f4;
+                }
+
+                .existing-file {
+                    margin: 6px 0 0;
+                    color: #587064;
+                    font-size: 11px;
+                }
+
+                .existing-file a {
+                    color: var(--psb-green);
+                    font-weight: 600;
+                    text-decoration: underline;
+                }
+
+                .existing-file a[aria-disabled="true"] {
+                    cursor: wait;
+                    text-decoration: none;
                 }
 
                 button:disabled {
@@ -523,8 +802,14 @@ class DocumentUpload extends HTMLElement {
                         gap: 15px;
                     }
 
-                    .form-flags, .form-actions, .message {
+                    .form-flags, .important-date-fields,
+                    .annexure-group, .form-actions, .message {
                         grid-column: 1;
+                    }
+
+                    .important-date-fields {
+                        grid-template-columns: 1fr;
+                        gap: 15px;
                     }
 
                     .form-flags {
@@ -576,7 +861,18 @@ class DocumentUpload extends HTMLElement {
                             <label for="englishFile">
                                 <span class="label-text">English File</span>
                             </label>
-                            <input type="file" id="englishFile" accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg" />
+                            <div class="file-picker">
+                                <input type="file" id="englishFile"
+                                    aria-label="English file"
+                                    accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg" />
+                                <label class="file-picker-button"
+                                    for="englishFile">Choose File</label>
+                                <span id="englishFileName"
+                                    class="file-picker-name"
+                                    aria-live="polite">No file chosen</span>
+                                <div id="englishExistingFile"
+                                    class="existing-file" hidden></div>
+                            </div>
                             <small class="field-hint">PDF, DOC, DOCX, XLS, XLSX or JPG · Max 10 MB</small>
                         </div>
 
@@ -587,7 +883,18 @@ class DocumentUpload extends HTMLElement {
 
                         <div class="form-group">
                             <label for="hindiFile">Hindi File</label>
-                            <input type="file" id="hindiFile" accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg" />
+                            <div class="file-picker">
+                                <input type="file" id="hindiFile"
+                                    aria-label="Hindi file"
+                                    accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg" />
+                                <label class="file-picker-button"
+                                    for="hindiFile">Choose File</label>
+                                <span id="hindiFileName"
+                                    class="file-picker-name"
+                                    aria-live="polite">No file chosen</span>
+                                <div id="hindiExistingFile"
+                                    class="existing-file" hidden></div>
+                            </div>
                             <small class="field-hint">PDF, DOC, DOCX, XLS, XLSX or JPG · Max 10 MB</small>
                         </div>
 
@@ -628,7 +935,21 @@ class DocumentUpload extends HTMLElement {
                             <small class="field-hint">Enter date as DD-MM-YYYY</small>
                         </div>
 
-                        <div class="form-group" aria-hidden="true"></div>
+                        <div class="form-group annexure-group">
+                            <label for="annexureFiles">
+                                Annexure Files (Optional)
+                            </label>
+                            <input type="file" id="annexureFiles"
+                                accept=".pdf,application/pdf" multiple disabled />
+                            <small class="annexure-folder-message"
+                                id="annexure-folder-message" aria-live="polite">
+                                Select a department to load its Annexure folders.
+                            </small>
+                            <div class="annexure-files-list"
+                                id="annexure-existing-list"></div>
+                            <div class="annexure-files-list"
+                                id="annexure-selected-list" aria-live="polite"></div>
+                        </div>
 
                         <div class="form-flags">
                             <div>
@@ -636,15 +957,44 @@ class DocumentUpload extends HTMLElement {
                                 <p class="flags-description">Choose any additional handling required for this circular.</p>
                             </div>
                             <div class="flags-list">
-                                <label class="flag-option"><input type="checkbox" id="sendSms" /> SMS</label>
+                                <label class="flag-option"><input type="checkbox" id="sendSms" checked /> SMS</label>
                                 <label class="flag-option"><input type="checkbox" id="isNew" /> New</label>
                                 <label class="flag-option"><input type="checkbox" id="important" /> Important</label>
                             </div>
                         </div>
 
+                        <div class="important-date-fields" id="important-date-fields"
+                            hidden>
+                            <div class="form-group">
+                                <label for="importantFromDate">
+                                    Important From Date
+                                </label>
+                                <input type="date" id="importantFromDate"
+                                    disabled aria-describedby="important-from-hint" />
+                                <small class="field-hint" id="important-from-hint">
+                                    Set automatically to today.
+                                </small>
+                            </div>
+                            <div class="form-group">
+                                <label for="importantToDate">
+                                    Important To Date <span class="required">*</span>
+                                </label>
+                                <input type="date" id="importantToDate"
+                                    aria-describedby="important-to-hint" />
+                                <small class="field-hint" id="important-to-hint">
+                                    Choose today or a future date.
+                                </small>
+                            </div>
+                        </div>
+
                         <div class="form-actions">
                             <button type="reset" id="resetButton">Reset</button>
-                            <button type="submit" id="submitButton">Submit</button>
+                            <button type="button" id="saveDraftButton">
+                                Save and Draft
+                            </button>
+                            <button type="submit" id="submitButton">
+                                Submit
+                            </button>
                         </div>
 
                         <div id="submission-progress" class="submission-progress"
@@ -683,7 +1033,7 @@ class DocumentUpload extends HTMLElement {
 
         this.getElement("#department")
             .addEventListener("change", () => {
-                this.loadCircularDetails();
+                this.handleDepartmentChange();
             });
 
         this.getElement("#circularMenu")
@@ -692,11 +1042,78 @@ class DocumentUpload extends HTMLElement {
                     this.getSelectedCircularMenu();
             });
 
+        for (const language of ["English", "Hindi"]) {
+            const prefix = language.toLowerCase();
+
+            this.getElement(`#${prefix}File`)
+                .addEventListener("change", () => {
+                    this.updateFilePicker(language);
+                });
+        }
+
+        this.getElement("#annexureFiles")
+            .addEventListener("change", (event) => {
+                this.handleAnnexureSelection(event.target.files);
+            });
+
+        this.getElement("#annexure-selected-list")
+            .addEventListener("click", (event) => {
+                const button = event.target.closest(
+                    "button[data-remove-annexure-index]"
+                );
+
+                if (!button) {
+                    return;
+                }
+
+                this.annexureFiles.splice(
+                    Number(button.dataset.removeAnnexureIndex),
+                    1
+                );
+                this.renderAnnexureSelection();
+            });
+
+        this.getElement("#annexure-existing-list")
+            .addEventListener("click", (event) => {
+                const button = event.target.closest(
+                    "button[data-remove-existing-annexure-index]"
+                );
+
+                if (!button) {
+                    return;
+                }
+
+                const [removed] = this.existingAnnexureFiles.splice(
+                    Number(button.dataset.removeExistingAnnexureIndex),
+                    1
+                );
+
+                if (removed) {
+                    this.removedAnnexureFiles.push(removed);
+                }
+
+                this.renderAnnexureSelection();
+            });
+
         this.getElement("#documentForm")
             .addEventListener("submit", (event) => {
                 event.preventDefault();
-                this.uploadDocuments();
+                this.uploadDocuments("Submitted");
             });
+
+        this.getElement("#saveDraftButton")
+            .addEventListener("click", () => {
+                this.uploadDocuments("Draft");
+            });
+
+        this.getElement("#documentForm").addEventListener(
+            "change",
+            (event) => {
+                if (event.target.id === "important") {
+                    this.toggleImportantDates(event.target.checked);
+                }
+            }
+        );
 
         this.getElement("#result-ok")
             .addEventListener("click", () => {
@@ -709,6 +1126,26 @@ class DocumentUpload extends HTMLElement {
                 this.details = null;
                 this.selectedCircularMenu = null;
                 this.clearMessage();
+
+                window.setTimeout(() => {
+                    if (!this.isConnected) {
+                        return;
+                    }
+
+                    for (const language of ["English", "Hindi"]) {
+                        this.updateFilePicker(language);
+                    }
+
+                    this.getElement("#annexureFiles").value = "";
+                    this.annexureFiles = [];
+                    this.removedAnnexureFiles = [];
+                    this.renderAnnexureSelection();
+
+                    this.toggleImportantDates(
+                        this.getElement("#important").checked,
+                        true
+                    );
+                }, 0);
             });
     }
 
@@ -754,6 +1191,332 @@ class DocumentUpload extends HTMLElement {
         return this.circularMenus.find(
             (circularMenu) => circularMenu.entryId === entryId
         ) || null;
+    }
+
+    async handleDepartmentChange() {
+        if (this.draftRecord) {
+            const department = this.getSelectedDepartment();
+
+            this.details = department ? {
+                success: true,
+                department: department.name,
+                year: this.draftRecord.financialYear,
+                circularNo: this.draftRecord.circularNumber
+            } : null;
+
+            if (department) {
+                this.getElement("#circularNo").value =
+                    String(this.draftRecord.circularNumber || "");
+                this.getElement("#year").value =
+                    String(this.draftRecord.financialYear || "");
+                this.annexureFiles = [];
+                await this.loadAnnexureFolders();
+            }
+            else {
+                this.annexureFolders = [];
+                this.renderAnnexureSelection(
+                    "Select a department to load its Annexure folders."
+                );
+            }
+
+            return;
+        }
+
+        const detailsLoaded = await this.loadCircularDetails();
+
+        this.annexureFiles = [];
+
+        if (detailsLoaded) {
+            await this.loadAnnexureFolders();
+        }
+        else {
+            this.annexureFolders = [];
+            this.renderAnnexureSelection(
+                "Select a department to load its Annexure folders."
+            );
+        }
+    }
+
+    getExistingFileMetadata(language) {
+        if (!this.draftRecord) {
+            return null;
+        }
+
+        const prefix = language.toLowerCase();
+        const fileEntryId = Number(
+            this.draftRecord[`${prefix}FileEntryID`]
+        );
+
+        if (!Number.isSafeInteger(fileEntryId) || fileEntryId <= 0) {
+            return null;
+        }
+
+        return {
+            fileEntryId,
+            fileUuid: String(
+                this.draftRecord[`${prefix}FileUUID`] || ""
+            ),
+            filePath: String(
+                this.draftRecord[`${prefix}FilePath`] || ""
+            )
+        };
+    }
+
+    async getExistingFileURL(fileEntryId) {
+        const url = new URL(
+            `/o/headless-delivery/v1.0/documents/${encodeURIComponent(fileEntryId)}`,
+            window.location.origin
+        );
+        const response = await this.fetchWithAuth(
+            url.toString(),
+            {
+                method: "GET",
+                credentials: "same-origin",
+                headers: {
+                    ...this.getAuthHeaders(),
+                    "Accept": "application/json"
+                }
+            }
+        );
+        let document;
+
+        try {
+            document = await response.json();
+        }
+        catch (error) {
+            throw new Error(
+                "Liferay Documents API returned invalid JSON."
+            );
+        }
+
+        if (!response.ok) {
+            throw new Error(
+                document.message ||
+                `Liferay Documents API returned HTTP ${response.status}.`
+            );
+        }
+
+        const contentURL = new URL(
+            String(document.contentUrl || ""),
+            window.location.origin
+        );
+
+        if (!document.contentUrl ||
+            contentURL.origin !== window.location.origin) {
+
+            throw new Error(
+                "Liferay did not return a valid same-portal document URL."
+            );
+        }
+
+        return contentURL.toString();
+    }
+
+    showExistingFile(language, metadata, fileName) {
+        const prefix = language.toLowerCase();
+        const fileInfo = this.getElement(
+            `#${prefix}ExistingFile`
+        );
+
+        fileInfo.replaceChildren();
+        fileInfo.dataset.hasFile = "true";
+
+        if (metadata) {
+            const link = document.createElement("a");
+            const existingFileName =
+                fileName || `Open ${language} file`;
+
+            link.textContent = existingFileName;
+            link.setAttribute("aria-disabled", "true");
+            link.title = "Loading saved document link";
+            fileInfo.appendChild(link);
+
+            this.getExistingFileURL(metadata.fileEntryId)
+                .then((url) => {
+                    link.href = url;
+                    link.target = "_blank";
+                    link.rel = "noopener noreferrer";
+                    link.removeAttribute("aria-disabled");
+                    link.title = `Open current ${language} document`;
+                })
+                .catch((error) => {
+                    link.textContent =
+                        `${existingFileName} (link unavailable)`;
+                    link.title =
+                        "The existing file is retained but its preview link could not be loaded.";
+                    console.error(
+                        `Unable to load current ${language} circular document.`,
+                        error
+                    );
+                });
+        }
+        else {
+            fileInfo.textContent = fileName || "Saved document";
+        }
+
+        fileInfo.hidden = false;
+        this.updateFilePicker(language);
+    }
+
+    updateFilePicker(language) {
+        const prefix = language.toLowerCase();
+        const input = this.getElement(`#${prefix}File`);
+        const fileName = this.getElement(`#${prefix}FileName`);
+        const existingFile = this.getElement(
+            `#${prefix}ExistingFile`
+        );
+        const selectedFile = input.files[0];
+
+        if (selectedFile) {
+            fileName.textContent = selectedFile.name;
+            fileName.hidden = false;
+            existingFile.hidden = true;
+        }
+        else if (existingFile.dataset.hasFile === "true") {
+            fileName.hidden = true;
+            existingFile.hidden = false;
+        }
+        else {
+            fileName.textContent = "No file chosen";
+            fileName.hidden = false;
+            existingFile.hidden = true;
+        }
+    }
+
+    getCircularFileLocation(filePath, fallbackDepartment, fallbackYear) {
+        const segments = String(filePath || "")
+            .split("/")
+            .filter(Boolean);
+        const circularsIndex = segments.indexOf("Circulars");
+
+        if (circularsIndex >= 0 &&
+            segments[circularsIndex + 1] &&
+            segments[circularsIndex + 2]) {
+
+            return {
+                department: segments[circularsIndex + 1],
+                year: segments[circularsIndex + 2]
+            };
+        }
+
+        return {
+            department: fallbackDepartment,
+            year: fallbackYear
+        };
+    }
+
+    async populateDraftRecord() {
+        const record = this.draftRecord;
+        this.removedAnnexureFiles = [];
+        const departmentId = String(record.departmentEntryID || "");
+
+        if (!departmentId ||
+            !this.departments.some(
+                (department) => department.id === departmentId
+            )) {
+
+            this.showMessage(
+                "This circular's department is no longer available. Contact your administrator.",
+                "error"
+            );
+            return;
+        }
+
+        this.getElement("#department").value = departmentId;
+
+        this.details = {
+            success: true,
+            department: this.departments.find(
+                (department) => department.id === departmentId
+            ).name,
+            year: String(record.financialYear || ""),
+            circularNo: String(record.circularNumber || "")
+        };
+
+        this.getElement("#circularNo").value =
+            String(record.circularNumber || "");
+        this.getElement("#year").value =
+            String(record.financialYear || "");
+
+        let annexureParseError = "";
+
+        try {
+            this.existingAnnexureFiles =
+                this.parseAnnexureDetails(record.annexureDetails);
+        }
+        catch (error) {
+            this.existingAnnexureFiles = [];
+            annexureParseError =
+                `Unable to read this circular's Annexure Details: ${error.message}`;
+        }
+
+        await this.loadAnnexureFolders();
+
+        if (annexureParseError) {
+            this.renderAnnexureSelection(
+                annexureParseError,
+                true
+            );
+        }
+
+        this.getElement("#departmentReferenceNumber").value =
+            String(record.departmentReferenceNumbe || "");
+        this.getElement("#circularMenu").value =
+            String(record.circularMenuEntryID || "");
+        this.selectedCircularMenu =
+            this.getSelectedCircularMenu();
+        this.getElement("#englishTitle").value =
+            String(record.englishTitle || "");
+        this.getElement("#hindiTitle").value =
+            String(record.hindiTitle || "");
+        this.getElement("#sendSms").checked =
+            this.isEnabled(record.sendSMS);
+        this.getElement("#isNew").checked =
+            this.isEnabled(record.new);
+        const isImportant = this.isEnabled(record.important);
+
+        this.getElement("#important").checked = isImportant;
+        this.getElement("#importantFromDate").value =
+            this.normalizeObjectDate(record.importantFromDate);
+        this.getElement("#importantToDate").value =
+            this.normalizeObjectDate(record.importantToDate);
+        this.toggleImportantDates(
+            isImportant,
+            true
+        );
+
+        const dateMatch = String(record.circularDate || "")
+            .match(/^(\d{4})-(\d{2})-(\d{2})/);
+
+        if (dateMatch) {
+            this.getElement("#documentDate").value =
+                `${dateMatch[3]}-${dateMatch[2]}-${dateMatch[1]}`;
+        }
+
+        for (const language of ["English", "Hindi"]) {
+            const metadata = this.getExistingFileMetadata(language);
+            const prefix = language.toLowerCase();
+            const fileName = String(
+                record[`${prefix}FilePath`] || ""
+            ).split("/").pop();
+
+            if (!metadata && !fileName) {
+                continue;
+            }
+
+            this.showExistingFile(language, metadata, fileName);
+        }
+
+        const isDraft =
+            this.getRecordStatus(record) === "draft";
+
+        this.shadowRoot.querySelector(".card-header h1").textContent =
+            isDraft ? "Edit Draft Circular" : "Edit Circular";
+        this.shadowRoot.querySelector(".header-description").textContent =
+            "Update the circular details, documents, or Annexure files.";
+        this.getElement("#saveDraftButton").textContent =
+            isDraft ? "Update Draft" : "Save as Draft";
+        this.getElement("#resetButton").hidden = true;
     }
 
     async loadDepartments() {
@@ -1105,7 +1868,15 @@ class DocumentUpload extends HTMLElement {
         this.getElement("#result-icon").textContent =
             isSuccess ? "✓" : "!";
         this.getElement("#result-title").textContent =
-            isSuccess ? "Circular Added Successfully" : "Unable to Add Circular";
+            isSuccess ?
+                this.draftRecord ?
+                    "Circular Updated Successfully" :
+                this.lastSavedStatus === "Draft" ?
+                    "Draft Saved Successfully" :
+                    "Circular Added Successfully" :
+                this.draftRecord ?
+                    "Unable to Update Circular" :
+                    "Unable to Add Circular";
         this.getElement("#result-message").textContent = message;
         this.getElement("#result-dialog-backdrop").hidden = false;
         this.getElement("#result-ok").focus();
@@ -1220,6 +1991,289 @@ class DocumentUpload extends HTMLElement {
         }, 0);
 
         return `${highestNumber + 1}/${year}`;
+    }
+
+    async loadAnnexureFolders() {
+        const department = this.getSelectedDepartment();
+
+        if (!department) {
+            this.annexureFolders = [];
+            this.renderAnnexureSelection(
+                "Select a department to load its Annexure folders."
+            );
+            return;
+        }
+
+        const url = new URL(
+            `${this.apiBaseURL}/circular/annexure-folders`,
+            window.location.origin
+        );
+
+        url.searchParams.set("department", department.name);
+        url.searchParams.set(
+            "year",
+            this.getElement("#year").value
+        );
+
+        try {
+            const response = await this.fetchWithAuth(
+                url.toString(),
+                {
+                    method: "GET",
+                    credentials: "same-origin",
+                    headers: {
+                        ...this.getAuthHeaders(),
+                        "Accept": "application/json"
+                    }
+                }
+            );
+            const result = await this.parseResponse(response);
+
+            if (!Array.isArray(result.folders)) {
+                throw new Error(
+                    "Annexure folder API response has no folders list."
+                );
+            }
+
+            this.annexureFolders = result.folders.filter(
+                (folder) =>
+                    folder && typeof folder.name === "string" &&
+                    folder.name.trim()
+            );
+            this.renderAnnexureSelection();
+        }
+        catch (error) {
+            this.annexureFolders = [];
+            this.renderAnnexureSelection(
+                `Unable to load Annexure folders: ${error.message}`,
+                true
+            );
+        }
+    }
+
+    getAvailableAnnexureFolders() {
+        const occupiedFolders = new Set(
+            this.existingAnnexureFiles.map(
+                (annexure) => annexure.name
+            )
+        );
+        const available = this.annexureFolders.filter(
+            (folder) => !occupiedFolders.has(folder.name)
+        );
+
+        return available;
+    }
+
+    getAnnexureReplacement(folderName) {
+        return this.removedAnnexureFiles.find(
+            (annexure) => annexure.name === folderName
+        ) || null;
+    }
+
+    renderAnnexureSelection(message = null, isError = false) {
+        const fileInput = this.getElement("#annexureFiles");
+        const existingList =
+            this.getElement("#annexure-existing-list");
+        const selectedList =
+            this.getElement("#annexure-selected-list");
+        const messageElement =
+            this.getElement("#annexure-folder-message");
+        const availableFolders =
+            this.getAvailableAnnexureFolders();
+        const selectableCount =
+            this.annexureFolders.length -
+            this.existingAnnexureFiles.length;
+
+        fileInput.disabled =
+            this.annexureFolders.length === 0 ||
+            availableFolders.length <= this.annexureFiles.length;
+        existingList.replaceChildren();
+        selectedList.replaceChildren();
+
+        if (message) {
+            messageElement.textContent = message;
+        }
+        else if (!this.annexureFolders.length) {
+            messageElement.textContent =
+                "No Annexure folders are configured for this department and financial year. Annexure files are optional.";
+        }
+        else {
+            messageElement.textContent =
+                `${this.annexureFolders.length} Annexure folder(s) available; ${Math.max(0, selectableCount - this.annexureFiles.length)} additional file(s) can be selected.`;
+        }
+
+        messageElement.classList.toggle(
+            "annexure-folder-message-error",
+            Boolean(isError)
+        );
+
+        this.existingAnnexureFiles.forEach((annexure, index) => {
+            existingList.appendChild(
+                this.createAnnexureFileRow(
+                    annexure.name,
+                    annexure.fileName || annexure.url,
+                    null,
+                    annexure,
+                    index
+                )
+            );
+        });
+
+        this.annexureFiles.forEach((file, index) => {
+            const targetFolder =
+                availableFolders[index] ||
+                this.annexureFolders[
+                    this.existingAnnexureFiles.length + index
+                ];
+
+            selectedList.appendChild(
+                this.createAnnexureFileRow(
+                    targetFolder ? targetFolder.name : "Annexure",
+                    file.name,
+                    index
+                )
+            );
+        });
+    }
+
+    createAnnexureFileRow(
+        folderName,
+        fileName,
+        removeIndex,
+        annexure = null,
+        existingIndex = null
+    ) {
+        const row = document.createElement("div");
+        const info = document.createElement("span");
+        const folder = document.createElement("span");
+
+        row.className = "annexure-file-row";
+        info.className = "annexure-file-info";
+        folder.className = "annexure-file-folder";
+        folder.textContent = `${folderName}:`;
+        info.appendChild(folder);
+
+        if (annexure && annexure.fileEntryId) {
+            const link = document.createElement("a");
+
+            link.textContent = fileName || "Open Annexure PDF";
+            link.setAttribute("aria-disabled", "true");
+            info.appendChild(link);
+
+            this.getExistingFileURL(annexure.fileEntryId)
+                .then((url) => {
+                    link.href = url;
+                    link.target = "_blank";
+                    link.rel = "noopener noreferrer";
+                    link.removeAttribute("aria-disabled");
+                })
+                .catch((error) => {
+                    link.textContent =
+                        `${fileName || "Annexure PDF"} (link unavailable)`;
+                    console.error(
+                        `Unable to load ${folderName} file link.`,
+                        error
+                    );
+                });
+        }
+        else {
+            info.appendChild(document.createTextNode(fileName || ""));
+        }
+
+        row.appendChild(info);
+
+        if (removeIndex !== null || existingIndex !== null) {
+            const removeButton = document.createElement("button");
+
+            removeButton.className = "annexure-remove";
+            removeButton.type = "button";
+            if (existingIndex !== null) {
+                removeButton.dataset.removeExistingAnnexureIndex =
+                    String(existingIndex);
+            }
+            else {
+                removeButton.dataset.removeAnnexureIndex =
+                    String(removeIndex);
+            }
+            removeButton.setAttribute(
+                "aria-label",
+                `Remove ${folderName} ${fileName}`
+            );
+            removeButton.textContent = "×";
+            row.appendChild(removeButton);
+        }
+
+        return row;
+    }
+
+    handleAnnexureSelection(fileList) {
+        const selectedFiles = Array.from(fileList || []);
+        const availableCount =
+            this.annexureFolders.length -
+            this.existingAnnexureFiles.length;
+        const mergedFiles = [...this.annexureFiles];
+
+        for (const file of selectedFiles) {
+            if (!this.isValidAnnexureFile(file)) {
+                this.getElement("#annexureFiles").value = "";
+                this.renderAnnexureSelection(
+                    "Select PDF files only. Each annexure must be 10 MB or smaller.",
+                    true
+                );
+                return;
+            }
+
+            const alreadySelected = mergedFiles.some(
+                (selected) =>
+                    selected.name === file.name &&
+                    selected.size === file.size &&
+                    selected.lastModified === file.lastModified
+            );
+
+            if (!alreadySelected) {
+                mergedFiles.push(file);
+            }
+        }
+
+        this.getElement("#annexureFiles").value = "";
+
+        if (mergedFiles.length > availableCount) {
+            this.renderAnnexureSelection(
+                `This department has ${this.annexureFolders.length} Annexure folder(s), with ${Math.max(0, availableCount)} slot(s) available for additional files.`,
+                true
+            );
+            return;
+        }
+
+        this.annexureFiles = mergedFiles;
+        this.renderAnnexureSelection();
+    }
+
+    isValidAnnexureFile(file) {
+        return file.name.toLowerCase().endsWith(".pdf") &&
+            file.size > 0 &&
+            file.size <= 10 * 1024 * 1024;
+    }
+
+    parseAnnexureDetails(value) {
+        if (value == null || value === "") {
+            return [];
+        }
+
+        const details = typeof value === "string" ?
+            JSON.parse(value) : value;
+
+        if (!Array.isArray(details)) {
+            throw new Error(
+                "Annexure Details must contain a JSON array."
+            );
+        }
+
+        return details.filter(
+            (annexure) =>
+                annexure && typeof annexure.name === "string" &&
+                annexure.fileEntryId
+        );
     }
 
     // GET /o/document-upload/circular/details
@@ -1404,6 +2458,23 @@ class DocumentUpload extends HTMLElement {
         return `${year}-${month}-${day}`;
     }
 
+    isValidISODate(value) {
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+
+        if (!match) {
+            return false;
+        }
+
+        const year = Number(match[1]);
+        const month = Number(match[2]);
+        const day = Number(match[3]);
+        const date = new Date(Date.UTC(year, month - 1, day));
+
+        return date.getUTCFullYear() === year &&
+            date.getUTCMonth() === month - 1 &&
+            date.getUTCDate() === day;
+    }
+
     // Extract uploaded file details from the Java upload API response.
     getUploadedFileMetadata(result, language) {
 
@@ -1453,7 +2524,13 @@ class DocumentUpload extends HTMLElement {
 
     // POST /o/document-upload/circular/upload
     // One raw binary file per request.
-    async uploadSingleDocument(language, file, title) {
+    async uploadSingleDocument(
+        language,
+        file,
+        title,
+        isDraft,
+        replaceFileEntryId
+    ) {
 
         const selectedDepartment = this.getSelectedDepartment();
 
@@ -1502,6 +2579,30 @@ class DocumentUpload extends HTMLElement {
         params.set("sendSms", String(flags.sendSms));
         params.set("isNew", String(flags.isNew));
         params.set("important", String(flags.important));
+        params.set("isDraft", String(isDraft));
+
+        if (replaceFileEntryId) {
+            params.set(
+                "replaceFileEntryId",
+                String(replaceFileEntryId)
+            );
+
+            const existing = this.getExistingFileMetadata(language);
+            const sourceLocation = this.getCircularFileLocation(
+                existing ? existing.filePath : "",
+                department,
+                year
+            );
+
+            params.set(
+                "sourceDepartment",
+                String(sourceLocation.department || department)
+            );
+            params.set(
+                "sourceYear",
+                String(sourceLocation.year || year)
+            );
+        }
 
         const url =
             `${this.apiBaseURL}/circular/upload?${params.toString()}`;
@@ -1522,18 +2623,85 @@ class DocumentUpload extends HTMLElement {
         return await this.parseResponse(response);
     }
 
+    async uploadSingleAnnexure(
+        file,
+        folderName,
+        replacement = null
+    ) {
+        const department = this.getSelectedDepartment();
+
+        if (!department) {
+            throw new Error(
+                "Select a department before uploading annexures."
+            );
+        }
+
+        const url = new URL(
+            `${this.apiBaseURL}/circular/annexure-upload`,
+            window.location.origin
+        );
+
+        url.searchParams.set("department", department.name);
+        url.searchParams.set("year", this.getElement("#year").value);
+        url.searchParams.set(
+            "circularNo",
+            this.getElement("#circularNo").value
+        );
+        url.searchParams.set("folderName", folderName);
+        if (replacement) {
+            url.searchParams.set(
+                "replaceFileEntryId",
+                String(replacement.fileEntryId)
+            );
+            const sourceLocation = this.getCircularFileLocation(
+                replacement.url || replacement.filePath,
+                department.name,
+                this.getElement("#year").value
+            );
+
+            url.searchParams.set(
+                "sourceDepartment",
+                String(sourceLocation.department || department.name)
+            );
+            url.searchParams.set(
+                "sourceYear",
+                String(sourceLocation.year || this.getElement("#year").value)
+            );
+        }
+
+        const response = await this.fetchWithAuth(
+            url.toString(),
+            {
+                method: "POST",
+                credentials: "same-origin",
+                headers: {
+                    ...this.getAuthHeaders(),
+                    "Content-Type": "application/octet-stream",
+                    "Accept": "application/json",
+                    "X-File-Name": encodeURIComponent(file.name)
+                },
+                body: file
+            }
+        );
+
+        return await this.parseResponse(response);
+    }
+
     /*
-     * Creates the PSB Circular Data Object record.
+     * Creates or updates the PSB Circular Data Object record.
      *
      * English and Hindi file uploads are completed before this method
      * is called. Both file details are stored in the same object entry.
      */
-    async createCircularObject(data) {
+    async saveCircularObject(data, entryId = null) {
+        const url = entryId ?
+            `${this.circularObjectURL}${encodeURIComponent(entryId)}` :
+            this.circularObjectURL;
 
         const response = await this.fetchWithAuth(
-            this.circularObjectURL,
+            url,
             {
-                method: "POST",
+                method: entryId ? "PUT" : "POST",
                 credentials: "same-origin",
                 headers: {
                     ...this.getAuthHeaders(),
@@ -1579,6 +2747,210 @@ class DocumentUpload extends HTMLElement {
         return result;
     }
 
+    async moveDraftFile(
+        metadata,
+        language,
+        isDraft,
+        targetDepartment
+    ) {
+        if (!metadata || !metadata.fileEntryId) {
+            return metadata;
+        }
+
+        const sourceLocation = this.getCircularFileLocation(
+            metadata.filePath,
+            this.draftRecord ? this.draftRecord.departmentName :
+                targetDepartment,
+            this.draftRecord ? this.draftRecord.financialYear :
+                this.getElement("#year").value
+        );
+        const params = new URLSearchParams({
+            fileEntryId: String(metadata.fileEntryId),
+            language,
+            circularNo: String(
+                this.draftRecord ?
+                    this.draftRecord.circularNumber :
+                    this.getElement("#circularNo").value
+            ),
+            sourceDepartment: String(
+                sourceLocation.department || targetDepartment
+            ),
+            sourceYear: String(sourceLocation.year || ""),
+            targetDepartment,
+            targetYear: this.getElement("#year").value,
+            targetIsDraft: String(isDraft)
+        });
+        const response = await this.fetchWithAuth(
+            `${this.apiBaseURL}/circular/move-file?${params.toString()}`,
+            {
+                method: "POST",
+                credentials: "same-origin",
+                headers: {
+                    ...this.getAuthHeaders(),
+                    "Accept": "application/json"
+                }
+            }
+        );
+        const result = await this.parseResponse(response);
+
+        return {
+            ...metadata,
+            filePath: String(result.filePath || metadata.filePath)
+        };
+    }
+
+    async updateCircularDocumentTitle(metadata, language, title) {
+        if (!metadata || !metadata.fileEntryId) {
+            return;
+        }
+
+        const department = this.getSelectedDepartment();
+
+        if (!department) {
+            throw new Error(
+                "Select a valid department before updating document titles."
+            );
+        }
+
+        const params = new URLSearchParams({
+            fileEntryId: String(metadata.fileEntryId),
+            language,
+            circularNo: String(
+                this.getElement("#circularNo").value
+            ),
+            department: department.name,
+            year: String(this.getElement("#year").value),
+            title: String(title).trim()
+        });
+        const response = await this.fetchWithAuth(
+            `${this.apiBaseURL}/circular/update-file-title?${params.toString()}`,
+            {
+                method: "POST",
+                credentials: "same-origin",
+                headers: {
+                    ...this.getAuthHeaders(),
+                    "Accept": "application/json"
+                }
+            }
+        );
+
+        const result = await this.parseResponse(response);
+
+        if (String(result.title || "") !== String(title).trim()) {
+            throw new Error(
+                `${language} document title was not updated in Documents and Media.`
+            );
+        }
+
+        return result;
+    }
+
+    async deleteDraftFile(metadata, language, sourceDepartment) {
+        if (!metadata || !metadata.fileEntryId) {
+            return;
+        }
+
+        const sourceLocation = this.getCircularFileLocation(
+            metadata.filePath,
+            sourceDepartment,
+            this.draftRecord ? this.draftRecord.financialYear :
+                this.getElement("#year").value
+        );
+        const params = new URLSearchParams({
+            fileEntryId: String(metadata.fileEntryId),
+            language,
+            circularNo: String(
+                this.draftRecord ?
+                    this.draftRecord.circularNumber :
+                    this.getElement("#circularNo").value
+            ),
+            department: String(sourceLocation.department || ""),
+            year: String(sourceLocation.year || "")
+        });
+        const response = await this.fetchWithAuth(
+            `${this.apiBaseURL}/circular/delete-draft-file?${params.toString()}`,
+            {
+                method: "POST",
+                credentials: "same-origin",
+                headers: {
+                    ...this.getAuthHeaders(),
+                    "Accept": "application/json"
+                }
+            }
+        );
+
+        await this.parseResponse(response);
+    }
+
+    async deleteCircularFile(metadata, fileType) {
+        if (!metadata || !metadata.fileEntryId) {
+            return;
+        }
+
+        const department = this.getSelectedDepartment();
+        const sourceLocation = this.getCircularFileLocation(
+            metadata.url || metadata.filePath,
+            department ? department.name : "",
+            this.getElement("#year").value
+        );
+        const params = new URLSearchParams({
+            fileEntryId: String(metadata.fileEntryId),
+            circularNo: String(
+                this.getElement("#circularNo").value
+            ),
+            department: String(sourceLocation.department || ""),
+            year: String(sourceLocation.year || ""),
+            fileType
+        });
+
+        if (fileType === "Annexure") {
+            params.set("folderName", String(metadata.name || ""));
+        }
+        else {
+            params.set("language", fileType);
+        }
+
+        const response = await this.fetchWithAuth(
+            `${this.apiBaseURL}/circular/delete-file?${params.toString()}`,
+            {
+                method: "POST",
+                credentials: "same-origin",
+                headers: {
+                    ...this.getAuthHeaders(),
+                    "Accept": "application/json"
+                }
+            }
+        );
+
+        await this.parseResponse(response);
+    }
+
+    async getCurrentUserAuditData() {
+        const response = await this.fetchWithAuth(
+            `${this.apiBaseURL}/circular/current-user`,
+            {
+                method: "GET",
+                credentials: "same-origin",
+                headers: {
+                    ...this.getAuthHeaders(),
+                    "Accept": "application/json"
+                }
+            }
+        );
+        const result = await this.parseResponse(response);
+
+        if (!result.screenName || !result.updatedAt) {
+            throw new Error(
+                "The current user or update time could not be determined."
+            );
+        }
+
+        return {
+            circularUpdatedBy: String(result.screenName),
+            circularUpdateDateAndTime: String(result.updatedAt)
+        };
+    }
+
     /*
      * Builds the exact payload for PSB Circular Data Object.
      *
@@ -1589,7 +2961,9 @@ class DocumentUpload extends HTMLElement {
      */
     buildCircularObjectPayload(
         englishMetadata,
-        hindiMetadata
+        hindiMetadata,
+        status,
+        annexureDetails
     ) {
 
         const selectedDepartment =
@@ -1614,6 +2988,10 @@ class DocumentUpload extends HTMLElement {
             isNew: this.getElement("#isNew").checked,
             important: this.getElement("#important").checked
         };
+        const importantFromDate = flags.important ?
+            this.getElement("#importantFromDate").value : null;
+        const importantToDate = flags.important ?
+            this.getElement("#importantToDate").value : null;
 
         /*
          * The Object fields are integer fields.
@@ -1656,6 +3034,11 @@ class DocumentUpload extends HTMLElement {
 
             circularNumber:
                 this.getElement("#circularNo").value.trim(),
+
+            circularStatus: status,
+            importantFromDate: importantFromDate,
+            importantToDate: importantToDate,
+            annexureDetails: JSON.stringify(annexureDetails),
 
             // Department information
             departmentEntryID: departmentEntryID,
@@ -1711,17 +3094,39 @@ class DocumentUpload extends HTMLElement {
         return payload;
     }
 
-    async uploadDocuments() {
+    async uploadDocuments(status) {
 
-        const button =
+        const submitButton =
             this.getElement("#submitButton");
+
+        const saveDraftButton =
+            this.getElement("#saveDraftButton");
 
         const resetButton =
             this.getElement("#resetButton");
 
-        if (button.disabled) {
+        if (submitButton.disabled || saveDraftButton.disabled) {
             return;
         }
+
+        if (this.saveCompleted && !this.draftRecord) {
+            this.showResultDialog(
+                "This circular has already been saved. Close this form before adding another circular.",
+                "success"
+            );
+            return;
+        }
+
+        if (status !== "Draft" && status !== "Submitted") {
+            this.showResultDialog(
+                "Invalid circular status.",
+                "error"
+            );
+            return;
+        }
+
+        const previousStatus = this.draftRecord ?
+            this.getRecordStatus(this.draftRecord) : "";
 
         const department =
             this.getElement("#department").value;
@@ -1738,13 +3143,15 @@ class DocumentUpload extends HTMLElement {
         const hindiFile =
             this.getElement("#hindiFile").files[0];
 
-        if (!englishFile && !hindiFile) {
-            this.showResultDialog(
-                "Please select an English or Hindi document.",
-                "error"
-            );
-            return;
-        }
+        const existingEnglish =
+            this.getExistingFileMetadata("English");
+
+        const existingHindi =
+            this.getExistingFileMetadata("Hindi");
+        const hasEnglishDocument =
+            Boolean(englishFile || existingEnglish);
+        const hasHindiDocument =
+            Boolean(hindiFile || existingHindi);
 
         const departmentReferenceNumber =
             this.getElement("#departmentReferenceNumber")
@@ -1786,30 +3193,61 @@ class DocumentUpload extends HTMLElement {
             return;
         }
 
-        const hasEnglishTitle = Boolean(englishTitle);
-        const hasEnglishFile = Boolean(englishFile);
+        if (this.getElement("#important").checked) {
+            const importantFromDate =
+                this.getElement("#importantFromDate").value;
+            const importantToDate =
+                this.getElement("#importantToDate").value;
+            const today = this.getCurrentISODate();
 
-        const hasHindiTitle = Boolean(hindiTitle);
-        const hasHindiFile = Boolean(hindiFile);
+            if (!this.isValidISODate(importantFromDate) ||
+                !this.isValidISODate(importantToDate)) {
 
-        if (hasEnglishTitle !== hasEnglishFile) {
+                this.showResultDialog(
+                    "Choose a valid Important To Date.",
+                    "error"
+                );
+                return;
+            }
+
+            if (importantFromDate > today ||
+                importantToDate < today ||
+                importantToDate < importantFromDate) {
+
+                this.showResultDialog(
+                    "Important To Date must be today or a future date.",
+                    "error"
+                );
+                return;
+            }
+        }
+
+        if (!hasEnglishDocument && !hasHindiDocument) {
             this.showResultDialog(
-                "For an English document, provide both the title and file, or leave both blank.",
+                "Please provide an English or Hindi document.",
                 "error"
             );
             return;
         }
 
-        if (hasHindiTitle !== hasHindiFile) {
+        if (hasEnglishDocument && !englishTitle) {
             this.showResultDialog(
-                "To add a Hindi version, provide both its title and file, or leave both blank.",
+                "Enter a title for the English document.",
                 "error"
             );
             return;
         }
 
-        if ((hasEnglishTitle && englishTitle.length > 255) ||
-            (hasHindiTitle && hindiTitle.length > 255)) {
+        if (hasHindiDocument && !hindiTitle) {
+            this.showResultDialog(
+                "Enter a title for the Hindi document.",
+                "error"
+            );
+            return;
+        }
+
+        if ((englishTitle && englishTitle.length > 255) ||
+            (hindiTitle && hindiTitle.length > 255)) {
 
             this.showResultDialog(
                 "Document titles cannot exceed 255 characters.",
@@ -1820,12 +3258,29 @@ class DocumentUpload extends HTMLElement {
 
         try {
 
-            if (hasEnglishFile) {
+            if (englishFile) {
                 this.validateFile(englishFile, "English");
             }
 
-            if (hasHindiFile) {
+            if (hindiFile) {
                 this.validateFile(hindiFile, "Hindi");
+            }
+
+            for (const file of this.annexureFiles) {
+                if (!this.isValidAnnexureFile(file)) {
+                    throw new Error(
+                        "Select PDF annexure files only; each file must be 10 MB or smaller."
+                    );
+                }
+            }
+
+            if (this.annexureFiles.length >
+                this.annexureFolders.length -
+                    this.existingAnnexureFiles.length) {
+
+                throw new Error(
+                    "The selected Annexure files exceed the number of Annexure folders available for this department."
+                );
             }
 
         } catch (error) {
@@ -1834,20 +3289,48 @@ class DocumentUpload extends HTMLElement {
             return;
         }
 
-        button.disabled = true;
-        resetButton.disabled = true;
-        this.setSubmissionProgress("Submitting circular documents...");
+        if (!this.draftRecord) {
+            try {
+                const latestCircularNumber =
+                    await this.getNextCircularNumber(year);
 
-        let englishMetadata = null;
-        let hindiMetadata = null;
+                this.getElement("#circularNo").value =
+                    latestCircularNumber;
+            }
+            catch (error) {
+                this.showResultDialog(
+                    "Unable to refresh the circular number before saving: " +
+                        error.message,
+                    "error"
+                );
+                return;
+            }
+        }
+
+        submitButton.disabled = true;
+        saveDraftButton.disabled = true;
+        resetButton.disabled = true;
+        this.setSubmissionProgress(
+            status === "Draft" ?
+                "Saving circular as a draft..." :
+                "Submitting circular documents..."
+        );
+
+        let englishMetadata = existingEnglish;
+        let hindiMetadata = existingHindi;
 
         let englishUploaded = false;
         let hindiUploaded = false;
+        let annexureUploadCount = 0;
 
         try {
+            const uploadToDraftFolder =
+                status === "Draft" ||
+                (this.draftRecord &&
+                    this.getRecordStatus(this.draftRecord) === "draft");
 
             // Step 1: Upload English document if selected.
-            if (hasEnglishFile) {
+            if (englishFile) {
 
                 this.setSubmissionProgress(
                     "Uploading English document..."
@@ -1857,7 +3340,10 @@ class DocumentUpload extends HTMLElement {
                     await this.uploadSingleDocument(
                         "English",
                         englishFile,
-                        englishTitle
+                        englishTitle,
+                        uploadToDraftFolder,
+                        existingEnglish ?
+                            existingEnglish.fileEntryId : null
                     );
 
                 englishMetadata =
@@ -1875,7 +3361,7 @@ class DocumentUpload extends HTMLElement {
             }
 
             // Step 2: Upload Hindi document if selected.
-            if (hasHindiFile) {
+            if (hindiFile) {
 
                 this.setSubmissionProgress(
                     englishUploaded ?
@@ -1887,7 +3373,10 @@ class DocumentUpload extends HTMLElement {
                     await this.uploadSingleDocument(
                         "Hindi",
                         hindiFile,
-                        hindiTitle
+                        hindiTitle,
+                        uploadToDraftFolder,
+                        existingHindi ?
+                            existingHindi.fileEntryId : null
                     );
 
                 hindiMetadata =
@@ -1904,6 +3393,84 @@ class DocumentUpload extends HTMLElement {
                 );
             }
 
+            if (this.draftRecord) {
+                const targetDepartment =
+                    this.getSelectedDepartment().name;
+
+                this.setSubmissionProgress(
+                    status === "Draft" ?
+                        "Updating draft file locations..." :
+                        "Moving files into circular folders..."
+                );
+
+                if (englishMetadata) {
+                    englishMetadata = await this.moveDraftFile(
+                        englishMetadata,
+                        "English",
+                        status === "Draft",
+                        targetDepartment
+                    );
+                }
+
+                if (hindiMetadata) {
+                    hindiMetadata = await this.moveDraftFile(
+                        hindiMetadata,
+                        "Hindi",
+                        status === "Draft",
+                        targetDepartment
+                    );
+                }
+            }
+
+            const annexureDetails = [
+                ...this.existingAnnexureFiles
+            ];
+            const availableAnnexureFolders =
+                this.getAvailableAnnexureFolders();
+
+            for (let index = 0;
+                index < this.annexureFiles.length;
+                index++) {
+
+                const file = this.annexureFiles[index];
+                const folder = availableAnnexureFolders[index];
+                const replacement =
+                    folder && this.getAnnexureReplacement(folder.name);
+
+                if (!folder) {
+                    throw new Error(
+                        "An Annexure folder is no longer available. Refresh the department selection and try again."
+                    );
+                }
+
+                this.setSubmissionProgress(
+                    `Uploading ${folder.name}...`
+                );
+
+                const result = await this.uploadSingleAnnexure(
+                    file,
+                    folder.name,
+                    replacement
+                );
+                annexureUploadCount++;
+
+                if (!result.fileEntryId || !result.filePath) {
+                    throw new Error(
+                        `${folder.name} uploaded, but the API did not return its file entry ID or path.`
+                    );
+                }
+
+                const annexure = {
+                    name: folder.name,
+                    url: String(result.filePath),
+                    fileEntryId: Number(result.fileEntryId),
+                    fileUuid: String(result.fileUuid || ""),
+                    fileName: String(result.fileName || "")
+                };
+
+                annexureDetails.push(annexure);
+            }
+
             // Step 3: Build one Object record containing both languages.
             this.setSubmissionProgress(
                 "Documents uploaded. Saving circular details..."
@@ -1912,8 +3479,19 @@ class DocumentUpload extends HTMLElement {
             const circularObjectPayload =
                 this.buildCircularObjectPayload(
                     englishMetadata,
-                    hindiMetadata
+                    hindiMetadata,
+                    status,
+                    annexureDetails
                 );
+
+            const isEditing = Boolean(this.draftRecord);
+
+            if (isEditing) {
+                Object.assign(
+                    circularObjectPayload,
+                    await this.getCurrentUserAuditData()
+                );
+            }
 
             console.log(
                 "PSB Circular Data Object payload:",
@@ -1921,54 +3499,159 @@ class DocumentUpload extends HTMLElement {
             );
 
             // Step 4: Save the Object record.
-            const objectResult =
-                await this.createCircularObject(
-                    circularObjectPayload
-                );
-
-            console.log(
-                "PSB Circular Data Object saved successfully:",
-                objectResult
+            await this.saveCircularObject(
+                circularObjectPayload,
+                this.draftRecord ? this.draftRecord.id : null
             );
 
-            // Step 5: Show success only after Object creation succeeds.
-            let successMessage =
-                hasEnglishFile && hasHindiFile ?
-                    "English and Hindi documents were uploaded and the circular was saved successfully." :
-                    hasEnglishFile ?
-                        "The English document was uploaded and the circular was saved successfully." :
-                        "The Hindi document was uploaded and the circular was saved successfully.";
+            if (isEditing) {
+                if (existingEnglish && englishMetadata && !englishUploaded) {
+                    await this.updateCircularDocumentTitle(
+                        englishMetadata,
+                        "English",
+                        this.getElement("#englishTitle").value
+                    );
+                }
 
-            // Clear the form after the complete process succeeds.
-            this.getElement("#englishTitle").value = "";
-            this.getElement("#hindiTitle").value = "";
-
-            this.getElement("#englishFile").value = "";
-            this.getElement("#hindiFile").value = "";
-
-            this.getElement("#departmentReferenceNumber").value = "";
-
-            this.getElement("#documentDate").value =
-                this.getCurrentDate();
-
-            this.getElement("#sendSms").checked = false;
-            this.getElement("#isNew").checked = false;
-            this.getElement("#important").checked = false;
-
-            // Refresh the circular number after successful submission.
-            this.setSubmissionProgress("Refreshing the next circular number...");
-            const detailsRefreshed =
-                await this.loadCircularDetails(true);
-
-            if (!detailsRefreshed) {
-                successMessage +=
-                    " The circular was saved, but the next number could not be refreshed. Please reopen the form before adding another circular.";
+                if (existingHindi && hindiMetadata && !hindiUploaded) {
+                    await this.updateCircularDocumentTitle(
+                        hindiMetadata,
+                        "Hindi",
+                        this.getElement("#hindiTitle").value
+                    );
+                }
             }
+
+            if (this.draftRecord) {
+                Object.assign(
+                    this.draftRecord,
+                    circularObjectPayload
+                );
+                this.existingAnnexureFiles = annexureDetails;
+                this.annexureFiles = [];
+                this.getElement("#annexureFiles").value = "";
+                this.renderAnnexureSelection();
+            }
+
+            const cleanupWarnings = [];
+
+            if (isEditing) {
+                const retainedAnnexureIds = new Set(
+                    annexureDetails.map(
+                        (annexure) =>
+                            String(annexure.fileEntryId)
+                    )
+                );
+
+                for (const annexure of this.removedAnnexureFiles) {
+                    if (retainedAnnexureIds.has(
+                        String(annexure.fileEntryId)
+                    )) {
+                        continue;
+                    }
+
+                    try {
+                        await this.deleteCircularFile(
+                            annexure,
+                            "Annexure"
+                        );
+                    }
+                    catch (error) {
+                        cleanupWarnings.push(annexure.name);
+                        console.error(
+                            `Unable to remove ${annexure.name} from Documents and Media.`,
+                            error
+                        );
+                    }
+                }
+
+                this.removedAnnexureFiles = [];
+            }
+
+            if (this.draftRecord) {
+                for (const [language, previous, current] of [
+                    ["English", existingEnglish, englishMetadata],
+                    ["Hindi", existingHindi, hindiMetadata]
+                ]) {
+                    if (previous && (!current ||
+                        previous.fileEntryId !== current.fileEntryId)) {
+
+                        try {
+                            await this.deleteDraftFile(
+                                previous,
+                                language,
+                                this.draftRecord.departmentName
+                            );
+                        }
+                        catch (error) {
+                            cleanupWarnings.push(language);
+                            console.error(
+                                `Unable to remove the replaced ${language} draft file.`,
+                                error
+                            );
+                        }
+                    }
+                }
+            }
+
+            let successMessage = isEditing ?
+                status === "Draft" ?
+                    "Circular draft updated successfully." :
+                    "Circular updated successfully." :
+                status === "Draft" ?
+                    "Circular draft saved successfully." :
+                    "Circular submitted successfully.";
+
+            if (cleanupWarnings.length) {
+                successMessage +=
+                    ` Cleanup failed for ${cleanupWarnings.join(", ")} file(s) in Documents and Media; please ask an administrator to remove them.`;
+            }
+
+            if (!this.draftRecord) {
+                this.getElement("#englishTitle").value = "";
+                this.getElement("#hindiTitle").value = "";
+                this.getElement("#englishFile").value = "";
+                this.getElement("#hindiFile").value = "";
+                this.updateFilePicker("English");
+                this.updateFilePicker("Hindi");
+                this.getElement("#departmentReferenceNumber").value = "";
+                this.getElement("#documentDate").value =
+                    this.getCurrentDate();
+                this.getElement("#sendSms").checked = true;
+                this.getElement("#isNew").checked = false;
+                this.getElement("#important").checked = false;
+                this.toggleImportantDates(false);
+                this.getElement("#annexureFiles").value = "";
+                this.annexureFiles = [];
+                this.existingAnnexureFiles = [];
+                this.removedAnnexureFiles = [];
+                this.renderAnnexureSelection();
+
+                this.setSubmissionProgress(
+                    "Refreshing the next circular number..."
+                );
+
+                const detailsRefreshed =
+                    await this.loadCircularDetails(true);
+
+                if (!detailsRefreshed) {
+                    successMessage +=
+                        " The next number could not be refreshed. Reopen the form before adding another circular.";
+                }
+            }
+
+            this.saveCompleted = !this.draftRecord;
+            this.lastSavedStatus = status;
 
             this.dispatchEvent(
                 new CustomEvent("circular-upload-success", {
                     bubbles: true,
-                    composed: true
+                    composed: true,
+                    detail: {
+                        status,
+                        previousStatus,
+                        isEditing: Boolean(this.draftRecord)
+                    }
                 })
             );
 
@@ -1982,7 +3665,8 @@ class DocumentUpload extends HTMLElement {
                 error
             );
 
-            if ((englishUploaded || hindiUploaded) &&
+            if ((englishUploaded || hindiUploaded ||
+                annexureUploadCount) &&
                 !englishMetadata && !hindiMetadata) {
 
                 this.showResultDialog(
@@ -1990,26 +3674,32 @@ class DocumentUpload extends HTMLElement {
                     "error"
                 );
 
-            } else if (englishUploaded || hindiUploaded) {
+            } else if (englishUploaded || hindiUploaded ||
+                annexureUploadCount) {
 
-                const uploadedLanguages = [];
+                const uploadedFiles = [];
 
                 if (englishUploaded) {
-                    uploadedLanguages.push("English");
+                    uploadedFiles.push("English");
                 }
 
                 if (hindiUploaded) {
-                    uploadedLanguages.push("Hindi");
+                    uploadedFiles.push("Hindi");
+                }
+
+                if (annexureUploadCount) {
+                    uploadedFiles.push(
+                        `${annexureUploadCount} Annexure file(s)`
+                    );
                 }
 
                 /*
-                 * If the Object API fails, the files may already
-                 * exist in Documents and Media. Do not automatically
-                 * upload them again when retrying the Object save.
+                 * The files may already exist in Documents and Media.
+                 * Check before retrying to avoid duplicate uploads.
                  */
                 this.showResultDialog(
-                    uploadedLanguages.join(" and ") +
-                    " document upload completed, but the Circular Data Object could not be saved: " +
+                    uploadedFiles.join(" and ") +
+                    " upload completed, but the Circular Data Object could not be saved: " +
                     error.message +
                     " Please check Documents and Media and the Object API before retrying, to avoid duplicate files.",
                     "error"
@@ -2026,7 +3716,8 @@ class DocumentUpload extends HTMLElement {
         } finally {
 
             this.clearSubmissionProgress();
-            button.disabled = false;
+            submitButton.disabled = false;
+            saveDraftButton.disabled = false;
             resetButton.disabled = false;
         }
     }

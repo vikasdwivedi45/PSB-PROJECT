@@ -61,6 +61,7 @@
 
 .header-actions {
     gap: 14px;
+    flex-wrap: wrap;
 }
 
 button,
@@ -87,6 +88,102 @@ button {
 button:disabled {
     cursor: not-allowed;
     opacity: 0.55;
+}
+
+.view-button {
+    padding: 0 14px;
+    border-color: #078746;
+    background: #078746;
+    color: #fff;
+    font-size: 14px;
+}
+
+.view-button[aria-pressed="true"] {
+    font-weight: 700;
+}
+
+.view-button:hover {
+    background: #06743d;
+}
+
+.circular-type-control {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+}
+
+.circular-type-control .view-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.circular-type-control > #show-submitted {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+}
+
+.circular-type-control > .circular-type-trigger {
+    width: 36px;
+    min-width: 36px;
+    padding: 0;
+    justify-content: center;
+    border-left-color: rgba(255, 255, 255, 0.45);
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+    gap: 0;
+}
+
+.circular-type-chevron {
+    width: 8px;
+    height: 8px;
+    margin-top: -4px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: rotate(45deg);
+    transition: transform 120ms ease;
+}
+
+#circular-type-trigger[aria-expanded="true"] .circular-type-chevron {
+    margin-top: 4px;
+    transform: rotate(225deg);
+}
+
+.circular-type-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 25;
+    min-width: 100%;
+    padding: 6px 0;
+    border: 1px solid #d9e0e8;
+    border-radius: 6px;
+    background: #fff;
+    box-shadow: 0 8px 20px rgba(31, 48, 69, 0.16);
+}
+
+.circular-type-menu[hidden] {
+    display: none;
+}
+
+.circular-type-menu button {
+    display: block;
+    width: 100%;
+    min-height: 38px;
+    padding: 8px 14px;
+    border: 0;
+    border-radius: 0;
+    color: #283648;
+    background: #fff;
+    font-size: 13px;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.circular-type-menu button:hover,
+.circular-type-menu button[aria-checked="true"] {
+    background: #f1f7f2;
+    color: #075b43;
 }
 
 .old-button {
@@ -276,6 +373,98 @@ button:disabled {
 
 .upload-dialog-error {
     color: #9c3028;
+}
+
+.delete-dialog-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 10002;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(18, 30, 42, 0.58);
+}
+
+.delete-dialog-backdrop[hidden] {
+    display: none;
+}
+
+.delete-dialog {
+    width: min(520px, 100%);
+    max-height: calc(100vh - 40px);
+    overflow: auto;
+    border-radius: 10px;
+    background: #fff;
+    box-shadow: 0 18px 56px rgba(0, 0, 0, 0.28);
+}
+
+.delete-dialog-header {
+    padding: 18px 22px;
+    border-bottom: 1px solid #e1e6ec;
+}
+
+.delete-dialog-header h2 {
+    margin: 0;
+    color: #233144;
+    font-size: 19px;
+}
+
+.delete-dialog-content {
+    display: grid;
+    gap: 16px;
+    padding: 20px 22px 22px;
+}
+
+.delete-dialog-content p {
+    margin: 0;
+    color: #344357;
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+.delete-dialog-content label {
+    display: grid;
+    gap: 7px;
+    color: #344357;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.delete-dialog-content textarea {
+    width: 100%;
+    min-height: 100px;
+    padding: 10px 12px;
+    border: 1px solid #cbd4df;
+    border-radius: 6px;
+    color: #263345;
+    resize: vertical;
+}
+
+.delete-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+.delete-dialog-actions button {
+    min-width: 76px;
+    padding: 0 14px;
+}
+
+.confirm-delete-button {
+    border-color: #b42318;
+    background: #b42318;
+    color: #fff;
+    font-weight: 700;
+}
+
+.confirm-delete-button:hover {
+    background: #912018;
+}
+
+.delete-error {
+    color: #9c3028 !important;
 }
 
 .pdf-preview-backdrop {
@@ -566,7 +755,7 @@ button:disabled {
 
 table {
     width: 100%;
-    min-width: 1000px;
+    min-width: 1280px;
     border-collapse: collapse;
     table-layout: fixed;
 }
@@ -605,32 +794,70 @@ tbody tr:hover {
 }
 
 .number-column {
-    width: 42px;
+    width: 56px;
+    padding-right: 6px;
+    padding-left: 6px;
+    text-align: center;
 }
 
 .circular-column {
-    width: 14%;
+    width: 10%;
+}
+
+.circular-number-line {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+}
+
+.important-indicator {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 19px;
+    height: 19px;
+    border-radius: 50%;
+    background: #fff2d6;
+    color: #a66a00;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1;
 }
 
 .subject-column {
-    width: 37%;
+    width: 25%;
 }
 
 .department-column {
-    width: 20%;
+    width: 15%;
 }
 
 .published-column {
-    width: 12%;
+    width: 11%;
+}
+
+.annexures-column {
+    width: 14%;
 }
 
 .downloads-column {
-    width: 17%;
+    width: 12%;
+}
+
+.actions-column {
+    width: 11%;
 }
 
 .row-number {
+    padding-right: 6px;
+    padding-left: 6px;
     color: #78879a;
     font-weight: 600;
+    text-align: center;
+    white-space: nowrap;
+    overflow-wrap: normal;
 }
 
 .subject-cell {
@@ -654,6 +881,50 @@ td small {
 .downloads {
     flex-wrap: wrap;
     gap: 7px;
+}
+
+.annexure-downloads {
+    align-items: flex-start;
+    flex-direction: column;
+}
+
+.annexure-downloads .file-link {
+    max-width: 100%;
+    overflow: hidden;
+}
+
+.edit-draft-button {
+    min-height: 30px;
+    padding: 4px 9px;
+    border-color: #078746;
+    color: #078746;
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.edit-draft-button:hover {
+    background: #e8f3ec;
+}
+
+.row-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+}
+
+.delete-circular-button {
+    min-height: 30px;
+    padding: 4px 9px;
+    border-color: #c62828;
+    color: #b42318;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.delete-circular-button:hover {
+    background: #fff0ef;
 }
 
 .file-link {

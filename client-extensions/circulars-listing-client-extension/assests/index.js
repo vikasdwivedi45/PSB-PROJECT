@@ -1,9 +1,15 @@
+import { matchesMasterCircular } from "./master.js";
+import { matchesMonthlyCircular } from "./monthly.js";
+import { matchesWeekCircular } from "./week.js";
+
 (function () {
     "use strict";
 
     const OBJECT_API_PATH = "/o/c/psbcirculardatas/";
     const HEADLESS_DOCUMENTS_PATH =
         "/o/headless-delivery/v1.0/documents/";
+    const DRAFT_STATUS = "draft";
+    const SUBMITTED_STATUS = "submitted";
     const PAGE_SIZE = 8;
     const FIRST_FINANCIAL_YEAR = 2016;
     const PDF_PREVIEW_LIMIT_SECONDS = 5 * 60;
@@ -17,6 +23,8 @@
 
             this.records = [];
             this.filteredRecords = [];
+            this.viewMode = "submitted";
+            this.circularType = "all";
             this.currentPage = 1;
             this.pageSize = PAGE_SIZE;
             this.selectedYears = new Set();
@@ -28,6 +36,7 @@
             this.missingDocumentEntries = new Set();
             this.documentUploadModulePromise = null;
             this.uploadChanged = false;
+            this.pendingViewMode = null;
             this.previousFocus = null;
             this.pdfElapsedTimerId = null;
             this.pdfTimerStartedAt = 0;
@@ -37,6 +46,9 @@
             this.pdfBlob = null;
             this.pdfObjectURL = "";
             this.pdfPreviewRequestId = 0;
+            this.pendingDeleteRecord = null;
+            this.deleteDialogPreviousFocus = null;
+            this.deleteSubmitting = false;
         }
 
         connectedCallback() {
@@ -55,7 +67,7 @@
                 import.meta.url
             );
 
-            stylesheetURL.searchParams.set("v", "5");
+            stylesheetURL.searchParams.set("v", "17");
             this.shadowRoot.innerHTML = `
                 <link rel="stylesheet"
                     href="${stylesheetURL.href}" />
@@ -70,6 +82,53 @@
                             </nav>
                         </div>
                         <div class="header-actions">
+                            <div class="circular-type-control"
+                                id="circular-type-control">
+                                <button class="view-button"
+                                    id="show-submitted"
+                                    type="button" aria-pressed="true">
+                                    <span id="circular-type-label">
+                                        All Circulars
+                                    </span>
+                                </button>
+                                <button class="view-button circular-type-trigger"
+                                    id="circular-type-trigger"
+                                    type="button" aria-haspopup="true"
+                                    aria-expanded="false"
+                                    aria-controls="circular-type-menu"
+                                    aria-label="Choose circular category">
+                                    <span class="circular-type-chevron"
+                                        aria-hidden="true"></span>
+                                </button>
+                                <div class="circular-type-menu"
+                                    id="circular-type-menu" role="menu"
+                                    aria-label="Circular category" hidden>
+                                    <button type="button" role="menuitemradio"
+                                        aria-checked="true"
+                                        data-circular-type="all">
+                                        All Circulars
+                                    </button>
+                                    <button type="button" role="menuitemradio"
+                                        aria-checked="false"
+                                        data-circular-type="master">
+                                        Master Circular
+                                    </button>
+                                    <button type="button" role="menuitemradio"
+                                        aria-checked="false"
+                                        data-circular-type="monthly">
+                                        Month Circular
+                                    </button>
+                                    <button type="button" role="menuitemradio"
+                                        aria-checked="false"
+                                        data-circular-type="week">
+                                        Week Circular
+                                    </button>
+                                </div>
+                            </div>
+                            <button class="view-button" id="show-drafts"
+                                type="button" aria-pressed="false">
+                                Draft Circular
+                            </button>
                             <button class="old-button" id="old-circulars"
                                 type="button" aria-pressed="false">
                                 Old Circulars
@@ -115,6 +174,45 @@
                                 <p class="upload-dialog-loading">
                                     Loading the circular upload form...
                                 </p>
+                            </div>
+                        </section>
+                    </div>
+
+                    <div class="delete-dialog-backdrop" id="delete-dialog"
+                        hidden>
+                        <section class="delete-dialog" role="dialog"
+                            aria-modal="true"
+                            aria-labelledby="delete-dialog-title"
+                            tabindex="-1">
+                            <header class="delete-dialog-header">
+                                <h2 id="delete-dialog-title">
+                                    Delete Circular
+                                </h2>
+                            </header>
+                            <div class="delete-dialog-content">
+                                <p>
+                                    Delete the circular number:
+                                    <strong id="delete-circular-number"></strong>
+                                </p>
+                                <label for="delete-reason">
+                                    Reason for deletion
+                                    <textarea id="delete-reason"
+                                        maxlength="2000" rows="4"
+                                        required></textarea>
+                                </label>
+                                <p>Are you sure you want to delete this circular?</p>
+                                <p id="delete-error" class="delete-error"
+                                    role="alert" hidden></p>
+                                <div class="delete-dialog-actions">
+                                    <button id="cancel-delete" type="button">
+                                        No
+                                    </button>
+                                    <button id="confirm-delete"
+                                        class="confirm-delete-button"
+                                        type="button">
+                                        Yes
+                                    </button>
+                                </div>
                             </div>
                         </section>
                     </div>
@@ -218,12 +316,14 @@
                                         <th class="subject-column">Subject &amp; Key Directives</th>
                                         <th class="department-column">Department</th>
                                         <th class="published-column">Published</th>
+                                        <th class="annexures-column">Annexure Files</th>
                                         <th class="downloads-column">Downloads &amp; Actions</th>
+                                        <th class="actions-column">Actions</th>
                                     </tr>
                                 </thead>
                                 <tbody id="circular-rows">
                                     <tr>
-                                        <td colspan="6" class="table-state">
+                                        <td colspan="8" class="table-state">
                                             Loading circulars...
                                         </td>
                                     </tr>
@@ -251,7 +351,110 @@
 
             this.getElement("#add-circular").addEventListener(
                 "click",
-                () => this.openUploadDialog()
+                (event) => this.openUploadDialog(null, event.currentTarget)
+            );
+
+            this.getElement("#show-submitted").addEventListener(
+                "click",
+                () => this.setCircularType("all")
+            );
+
+            this.getElement("#circular-type-trigger").addEventListener(
+                "click",
+                () => this.toggleCircularTypeMenu()
+            );
+
+            this.getElement("#circular-type-menu").addEventListener(
+                "click",
+                (event) => {
+                    const option = event.target.closest(
+                        "button[data-circular-type]"
+                    );
+
+                    if (option) {
+                        this.setCircularType(
+                            option.dataset.circularType
+                        );
+                        this.getElement("#circular-type-trigger").focus();
+                    }
+                }
+            );
+
+            this.getElement("#show-drafts").addEventListener(
+                "click",
+                () => this.setViewMode("drafts")
+            );
+
+            this.getElement("#circular-rows").addEventListener(
+                "click",
+                (event) => {
+                    const deleteButton = event.target.closest(
+                        "button[data-delete-circular-id]"
+                    );
+
+                    if (deleteButton) {
+                        const record = this.records.find(
+                            (candidate) =>
+                                String(candidate.id) ===
+                                    deleteButton.dataset.deleteCircularId
+                        );
+
+                        if (record) {
+                            this.openDeleteDialog(
+                                record,
+                                deleteButton
+                            );
+                        }
+
+                        return;
+                    }
+
+                    const editButton = event.target.closest(
+                        "button[data-edit-circular-id]"
+                    );
+
+                    if (!editButton) {
+                        return;
+                    }
+
+                    const record = this.records.find(
+                        (candidate) =>
+                            String(candidate.id) ===
+                                editButton.dataset.editCircularId
+                    );
+
+                    if (record) {
+                        this.openUploadDialog(record, editButton);
+                    }
+                }
+            );
+
+            this.getElement("#cancel-delete").addEventListener(
+                "click",
+                () => this.closeDeleteDialog()
+            );
+
+            this.getElement("#confirm-delete").addEventListener(
+                "click",
+                () => this.confirmDeleteCircular()
+            );
+
+            this.getElement("#delete-dialog").addEventListener(
+                "click",
+                (event) => {
+                    if (event.target === this.getElement("#delete-dialog")) {
+                        this.closeDeleteDialog();
+                    }
+                }
+            );
+
+            this.getElement("#delete-dialog").addEventListener(
+                "keydown",
+                (event) => {
+                    if (event.key === "Escape") {
+                        this.closeDeleteDialog();
+                    }
+                }
             );
 
             this.getElement("#close-upload-dialog").addEventListener(
@@ -261,13 +464,33 @@
 
             this.getElement("#upload-dialog-content").addEventListener(
                 "circular-upload-success",
-                () => {
+                (event) => {
                     this.uploadChanged = true;
+                    const status =
+                        event.detail && event.detail.status ?
+                            String(event.detail.status).toLowerCase() : "";
+                    const previousStatus =
+                        event.detail && event.detail.previousStatus ?
+                            String(event.detail.previousStatus)
+                                .toLowerCase() : "";
+                    const isEditing =
+                        Boolean(event.detail && event.detail.isEditing);
 
-                    if (this.getElement("#upload-dialog").hidden) {
-                        this.refreshAfterUpload();
+                    if (isEditing && status === previousStatus) {
+                        this.pendingViewMode = null;
+                    }
+                    else if (status === DRAFT_STATUS) {
+                        this.pendingViewMode = "drafts";
+                    }
+                    else if (status === SUBMITTED_STATUS) {
+                        this.pendingViewMode = "submitted";
                     }
                 }
+            );
+
+            this.getElement("#upload-dialog-content").addEventListener(
+                "circular-upload-close",
+                () => this.closeUploadDialog()
             );
 
             this.getElement("#upload-dialog").addEventListener(
@@ -370,7 +593,22 @@
                 if (!this.getElement("#year-control").contains(event.target)) {
                     this.closeYearMenu();
                 }
+
+                if (!this.getElement(
+                    "#circular-type-control"
+                ).contains(event.target)) {
+
+                    this.closeCircularTypeMenu();
+                }
             });
+
+            this.getElement("#circular-type-control")
+                .addEventListener("keydown", (event) => {
+                    if (event.key === "Escape") {
+                        this.closeCircularTypeMenu();
+                        this.getElement("#circular-type-trigger").focus();
+                    }
+                });
 
             this.getElement("#department-filter").addEventListener(
                 "change",
@@ -380,15 +618,18 @@
                 }
             );
 
-            this.getElement("#date-from").addEventListener(
-                "change",
-                () => this.applyFilters()
-            );
+            for (const selector of ["#date-from", "#date-to"]) {
+                const dateInput = this.getElement(selector);
 
-            this.getElement("#date-to").addEventListener(
-                "change",
-                () => this.applyFilters()
-            );
+                dateInput.addEventListener(
+                    "input",
+                    () => this.applyFilters()
+                );
+                dateInput.addEventListener(
+                    "change",
+                    () => this.applyFilters()
+                );
+            }
 
             this.getElement("#rows-per-page").addEventListener(
                 "change",
@@ -401,29 +642,7 @@
 
             this.getElement("#old-circulars").addEventListener(
                 "click",
-                () => {
-                    this.showOldCirculars = !this.showOldCirculars;
-
-                    if (this.showOldCirculars) {
-                        this.selectedYears.clear();
-                        this.getElement("#date-from").value = "";
-                        this.getElement("#date-to").value = "";
-                        this.closeYearMenu();
-                    }
-                    else {
-                        const currentYear =
-                            this.getCurrentFinancialYear();
-
-                        this.selectedYears =
-                            this.availableYears.includes(currentYear) ?
-                                new Set([currentYear]) : new Set();
-                        this.setCurrentDateRange();
-                    }
-
-                    this.updateYearFilter();
-                    this.updateOldButton();
-                    this.applyFilters();
-                }
+                () => this.toggleOldCircularView()
             );
 
             this.getElement("#refresh").addEventListener(
@@ -450,17 +669,186 @@
             return this.shadowRoot.querySelector(selector);
         }
 
-        async openUploadDialog() {
+        getCircularTypeLabel(type = this.circularType) {
+            const labels = {
+                all: "All Circulars",
+                master: "Master Circular",
+                monthly: "Month Circular",
+                week: "Week Circular"
+            };
+
+            return labels[type] || labels.all;
+        }
+
+        setCircularType(type) {
+            const validTypes = new Set([
+                "all", "master", "monthly", "week"
+            ]);
+
+            this.circularType = validTypes.has(type) ? type : "all";
+            this.getElement("#circular-type-label").textContent =
+                this.getCircularTypeLabel();
+            this.getElement("#circular-type-trigger").setAttribute(
+                "aria-expanded",
+                "false"
+            );
+
+            for (const option of this.getElement(
+                "#circular-type-menu"
+            ).querySelectorAll("[data-circular-type]")) {
+
+                option.setAttribute(
+                    "aria-checked",
+                    String(option.dataset.circularType === this.circularType)
+                );
+            }
+
+            this.closeCircularTypeMenu();
+
+            if (this.viewMode !== "submitted" ||
+                this.showOldCirculars) {
+
+                this.setViewMode("submitted");
+            }
+
+            this.updateListingHeading();
+            this.applyFilters();
+        }
+
+        updateListingHeading() {
+            const heading = this.getElement("h1");
+            const headings = {
+                master: "Master Circulars",
+                monthly: "Monthly Circulars",
+                week: "Week Circulars"
+            };
+
+            if (this.viewMode === "drafts") {
+                heading.textContent = "Saved Drafts";
+            }
+            else if (this.circularType === "all") {
+                heading.textContent = "Circulars";
+            }
+            else {
+                heading.textContent = headings[this.circularType];
+            }
+        }
+
+        toggleCircularTypeMenu() {
+            const menu = this.getElement("#circular-type-menu");
+            const isExpanded =
+                this.getElement("#circular-type-trigger")
+                    .getAttribute("aria-expanded") === "true";
+
+            menu.hidden = isExpanded;
+            this.getElement("#circular-type-trigger").setAttribute(
+                "aria-expanded",
+                String(!isExpanded)
+            );
+        }
+
+        closeCircularTypeMenu() {
+            this.getElement("#circular-type-menu").hidden = true;
+            this.getElement("#circular-type-trigger").setAttribute(
+                "aria-expanded",
+                "false"
+            );
+        }
+
+        setViewMode(mode) {
+            this.viewMode = mode === "drafts" ? "drafts" : "submitted";
+
+            this.closeCircularTypeMenu();
+            this.showOldCirculars = false;
+            this.updateOldButton();
+            this.getElement("#show-submitted").setAttribute(
+                "aria-pressed",
+                String(this.viewMode === "submitted")
+            );
+            this.getElement("#show-drafts").setAttribute(
+                "aria-pressed",
+                String(this.viewMode === "drafts")
+            );
+            this.updateListingHeading();
+
+            if (this.viewMode === "drafts") {
+                this.selectedYears = new Set();
+                this.getElement("#date-from").value = "";
+                this.getElement("#date-to").value = "";
+            }
+            else {
+                const currentYear = this.getCurrentFinancialYear();
+
+                this.selectedYears =
+                    this.availableYears.includes(currentYear) ?
+                        new Set([currentYear]) : new Set();
+
+                this.setCurrentDateRange();
+            }
+
+            this.populateYearMenu();
+            this.updateYearFilter();
+            this.applyFilters();
+        }
+
+        toggleOldCircularView() {
+            this.closeCircularTypeMenu();
+            this.viewMode = "submitted";
+            this.circularType = "all";
+            this.getElement("#circular-type-label").textContent =
+                this.getCircularTypeLabel();
+            this.getElement("#show-drafts").setAttribute(
+                "aria-pressed",
+                "false"
+            );
+
+            for (const option of this.getElement(
+                "#circular-type-menu"
+            ).querySelectorAll("[data-circular-type]")) {
+
+                option.setAttribute(
+                    "aria-checked",
+                    String(option.dataset.circularType === "all")
+                );
+            }
+
+            this.showOldCirculars = !this.showOldCirculars;
+
+            if (this.showOldCirculars) {
+                this.selectedYears.clear();
+                this.getElement("#date-from").value = "";
+                this.getElement("#date-to").value = "";
+                this.closeYearMenu();
+            }
+            else {
+                const currentYear = this.getCurrentFinancialYear();
+
+                this.selectedYears =
+                    this.availableYears.includes(currentYear) ?
+                        new Set([currentYear]) : new Set();
+                this.setCurrentDateRange();
+            }
+
+            this.getElement("#show-submitted").setAttribute(
+                "aria-pressed",
+                String(!this.showOldCirculars)
+            );
+            this.updateListingHeading();
+            this.updateYearFilter();
+            this.updateOldButton();
+            this.applyFilters();
+        }
+
+        async openUploadDialog(draftRecord = null, trigger = null) {
             const dialog = this.getElement("#upload-dialog");
             const content = this.getElement("#upload-dialog-content");
 
-            this.previousFocus = this.getElement("#add-circular");
+            this.previousFocus =
+                trigger || this.getElement("#add-circular");
             dialog.hidden = false;
+            this.getElement("#upload-dialog-title").textContent =
+                draftRecord ? "Edit Circular" : "Add Circular";
             this.getElement("#close-upload-dialog").focus();
-
-            if (content.querySelector("document-upload")) {
-                return;
-            }
 
             content.replaceChildren(
                 this.createDialogMessage(
@@ -474,6 +862,7 @@
                 const uploadElement =
                     document.createElement("document-upload");
 
+                uploadElement.draftRecord = draftRecord;
                 content.replaceChildren(uploadElement);
             }
             catch (error) {
@@ -498,6 +887,8 @@
                     "/o/document-upload-client-extension/index.js",
                     window.location.origin
                 );
+
+                moduleURL.searchParams.set("v", "9");
 
                 this.documentUploadModulePromise = import(moduleURL.href)
                     .then(() => {
@@ -530,9 +921,14 @@
         closeUploadDialog() {
             this.getElement("#upload-dialog").hidden = true;
 
-            if (this.previousFocus) {
+            if (this.previousFocus && this.previousFocus.isConnected) {
                 this.previousFocus.focus();
             }
+            else {
+                this.getElement("#add-circular").focus();
+            }
+
+            this.previousFocus = null;
 
             if (this.uploadChanged) {
                 this.refreshAfterUpload();
@@ -541,6 +937,10 @@
 
         refreshAfterUpload() {
             this.uploadChanged = false;
+            if (this.pendingViewMode) {
+                this.setViewMode(this.pendingViewMode);
+                this.pendingViewMode = null;
+            }
             this.loadCirculars();
         }
 
@@ -802,6 +1202,191 @@
             }
         }
 
+        openDeleteDialog(record, trigger) {
+            this.pendingDeleteRecord = record;
+            this.deleteDialogPreviousFocus = trigger;
+            this.getElement("#delete-circular-number").textContent =
+                this.asText(record.circularNumber) || "—";
+            this.getElement("#delete-reason").value = "";
+            this.getElement("#delete-error").textContent = "";
+            this.getElement("#delete-error").hidden = true;
+            this.getElement("#delete-dialog").hidden = false;
+            this.getElement("#delete-reason").focus();
+        }
+
+        closeDeleteDialog() {
+            if (this.deleteSubmitting) {
+                return;
+            }
+
+            this.getElement("#delete-dialog").hidden = true;
+            this.pendingDeleteRecord = null;
+            this.getElement("#delete-reason").value = "";
+            this.getElement("#delete-error").textContent = "";
+            this.getElement("#delete-error").hidden = true;
+
+            if (this.deleteDialogPreviousFocus &&
+                this.deleteDialogPreviousFocus.isConnected) {
+
+                this.deleteDialogPreviousFocus.focus();
+            }
+
+            this.deleteDialogPreviousFocus = null;
+        }
+
+        async readJsonResponse(response, operation) {
+            const responseText = await response.text();
+            let result = {};
+
+            if (responseText) {
+                try {
+                    result = JSON.parse(responseText);
+                }
+                catch (error) {
+                    if (response.ok) {
+                        throw new Error(
+                            `${operation} returned invalid JSON.`
+                        );
+                    }
+                }
+            }
+
+            if (!result || typeof result !== "object") {
+                result = {};
+            }
+
+            if (!response.ok) {
+                throw new Error(
+                    result.message ||
+                    result.detail ||
+                    result.title ||
+                    responseText ||
+                    `${operation} failed with HTTP ${response.status}.`
+                );
+            }
+
+            return result;
+        }
+
+        async confirmDeleteCircular() {
+            const record = this.pendingDeleteRecord;
+            const reason =
+                this.getElement("#delete-reason").value.trim();
+            const errorElement = this.getElement("#delete-error");
+            const confirmButton = this.getElement("#confirm-delete");
+            const cancelButton = this.getElement("#cancel-delete");
+            const reasonInput = this.getElement("#delete-reason");
+
+            if (!record || this.deleteSubmitting) {
+                return;
+            }
+
+            if (!reason) {
+                errorElement.textContent =
+                    "Enter a reason for deleting this circular.";
+                errorElement.hidden = false;
+                reasonInput.focus();
+                return;
+            }
+
+            this.deleteSubmitting = true;
+            confirmButton.disabled = true;
+            cancelButton.disabled = true;
+            reasonInput.disabled = true;
+            errorElement.textContent = "";
+            errorElement.hidden = true;
+
+            try {
+                const auditResponse = await this.fetchWithAuth(
+                    "/o/document-upload/circular/current-user",
+                    {
+                        method: "GET",
+                        credentials: "same-origin",
+                        headers: {
+                            ...this.getAuthHeaders(),
+                            "Accept": "application/json"
+                        }
+                    }
+                );
+                const auditData = await this.readJsonResponse(
+                    auditResponse,
+                    "Unable to get deletion audit details"
+                );
+
+                if (!auditData.screenName || !auditData.updatedAt) {
+                    throw new Error(
+                        "The current user or deletion time could not be determined."
+                    );
+                }
+
+                const response = await this.fetchWithAuth(
+                    `${OBJECT_API_PATH}${encodeURIComponent(record.id)}`,
+                    {
+                        method: "PATCH",
+                        credentials: "same-origin",
+                        headers: {
+                            ...this.getAuthHeaders(),
+                            "Content-Type": "application/json",
+                            "Accept": "application/json"
+                        },
+                        body: JSON.stringify({
+                            circularStatus: "Deleted",
+                            circularDeletedBy: String(auditData.screenName),
+                            circularDeleteDateAndTime:
+                                String(auditData.updatedAt),
+                            circularDeleteReason: reason
+                        })
+                    }
+                );
+
+                await this.readJsonResponse(
+                    response,
+                    "Unable to mark the circular as deleted"
+                );
+
+                const circularNumber =
+                    this.asText(record.circularNumber);
+
+                this.deleteSubmitting = false;
+                this.closeDeleteDialog();
+                const refreshed = await this.loadCirculars();
+
+                if (!refreshed) {
+                    return;
+                }
+
+                if (this.records.some(
+                    (candidate) =>
+                        String(candidate.id) === String(record.id)
+                )) {
+                    this.setMessage(
+                        "The circular update completed, but the record is still visible. Check that the Object status value is Deleted.",
+                        "error"
+                    );
+                    return;
+                }
+
+                this.setMessage(
+                    `Circular ${circularNumber} was marked as deleted.`,
+                    "success"
+                );
+            }
+            catch (error) {
+                console.error(
+                    "Could not mark circular as deleted.",
+                    error
+                );
+                errorElement.textContent = error.message;
+                errorElement.hidden = false;
+            }
+            finally {
+                this.deleteSubmitting = false;
+                confirmButton.disabled = false;
+                cancelButton.disabled = false;
+                reasonInput.disabled = false;
+            }
+        }
+
         getAuthHeaders() {
             const headers = {};
 
@@ -899,7 +1484,10 @@
                 }
                 while (page <= lastPage);
 
-                this.records = records.sort(
+                this.records = records.filter(
+                    (record) =>
+                        this.getRecordStatus(record) !== "deleted"
+                ).sort(
                     (left, right) =>
                         this.getRecordTimestamp(right) -
                         this.getRecordTimestamp(left)
@@ -908,6 +1496,7 @@
                 this.populateFilters();
                 this.applyFilters();
                 this.setMessage("", "");
+                return true;
             }
             catch (error) {
                 this.records = [];
@@ -921,6 +1510,7 @@
                     "Unable to load circulars: " + error.message,
                     "error"
                 );
+                return false;
             }
             finally {
                 this.getElement("#refresh").disabled = false;
@@ -962,6 +1552,7 @@
             ).sort((left, right) => left.localeCompare(right));
 
             this.selectedYears =
+                this.viewMode === "drafts" ? new Set() :
                 !this.showOldCirculars &&
                     this.availableYears.includes(currentYear) ?
                     new Set([currentYear]) : new Set();
@@ -984,7 +1575,8 @@
 
             departmentSelect.value = this.departmentFilter;
 
-            if (!this.showOldCirculars &&
+            if (this.viewMode === "submitted" &&
+                !this.showOldCirculars &&
                 !this.getElement("#date-from").value &&
                 !this.getElement("#date-to").value) {
 
@@ -1001,15 +1593,147 @@
             return option;
         }
 
+        getRecordStatus(record) {
+            const value = record && record.circularStatus;
+
+            if (value && typeof value === "object") {
+                return String(value.key || value.name || "")
+                    .trim()
+                    .toLowerCase();
+            }
+
+            return String(value || "").trim().toLowerCase();
+        }
+
+        isTrue(value) {
+            return value === true ||
+                ["true", "yes", "1"].includes(
+                    this.asText(value).toLowerCase()
+                );
+        }
+
+        getAnnexureDetails(record) {
+            const value = record && record.annexureDetails;
+
+            if (value == null || value === "") {
+                return [];
+            }
+
+            try {
+                const details = typeof value === "string" ?
+                    JSON.parse(value) : value;
+
+                if (!Array.isArray(details)) {
+                    throw new Error(
+                        "Annexure Details must be a JSON array."
+                    );
+                }
+
+                return details.filter(
+                    (annexure) =>
+                        annexure &&
+                        this.asText(annexure.name) &&
+                        this.asText(annexure.fileEntryId)
+                );
+            }
+            catch (error) {
+                console.error(
+                    "Could not read Annexure Details for circular.",
+                    { circularNumber: record.circularNumber, error }
+                );
+
+                return null;
+            }
+        }
+
+        getDateOnly(value) {
+            const date = this.asText(value).trim();
+            const isoMatch = /^(\d{4}-\d{2}-\d{2})/.exec(date);
+
+            if (isoMatch) {
+                return isoMatch[1];
+            }
+
+            const displayMatch = /^(\d{2})-(\d{2})-(\d{4})$/.exec(date);
+
+            return displayMatch ?
+                `${displayMatch[3]}-${displayMatch[2]}-${displayMatch[1]}` :
+                "";
+        }
+
+        isImportantActive(record) {
+            if (!this.isTrue(record.important)) {
+                return false;
+            }
+
+            const importantFromDate =
+                this.getDateOnly(record.importantFromDate);
+            const importantToDate =
+                this.getDateOnly(record.importantToDate);
+            const parts = new Intl.DateTimeFormat("en-US", {
+                timeZone: "Asia/Kolkata",
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit"
+            }).formatToParts(new Date());
+            const part = (type) =>
+                parts.find((item) => item.type === type).value;
+            const today =
+                `${part("year")}-${part("month")}-${part("day")}`;
+
+            return Boolean(importantFromDate && importantToDate) &&
+                importantFromDate <= today &&
+                today <= importantToDate;
+        }
+
         applyFilters() {
             const query = this.getElement("#search").value
                 .trim()
                 .toLocaleLowerCase();
-            const dateFrom = this.getElement("#date-from").value;
-            const dateTo = this.getElement("#date-to").value;
+            const dateFrom = this.parseDateFilter(
+                this.getElement("#date-from").value
+            );
+            const dateTo = this.parseDateFilter(
+                this.getElement("#date-to").value
+            );
 
             this.filteredRecords = this.records.filter((record) => {
                 const year = this.asText(record.financialYear);
+                const status = this.getRecordStatus(record);
+
+                if (status === "deleted") {
+                    return false;
+                }
+
+                if (this.viewMode === "drafts" &&
+                    status !== DRAFT_STATUS) {
+
+                    return false;
+                }
+
+                if (this.viewMode === "submitted" &&
+                    status === DRAFT_STATUS) {
+
+                    return false;
+                }
+
+                if (this.circularType === "master" &&
+                    !matchesMasterCircular(record)) {
+
+                    return false;
+                }
+
+                if (this.circularType === "monthly" &&
+                    !matchesMonthlyCircular(record)) {
+
+                    return false;
+                }
+
+                if (this.circularType === "week" &&
+                    !matchesWeekCircular(record)) {
+
+                    return false;
+                }
 
                 if (this.showOldCirculars) {
                     if (!year || year === this.getCurrentFinancialYear()) {
@@ -1028,13 +1752,17 @@
                     return false;
                 }
 
-                const date = this.getPublishedDate(record);
+                const date = this.parseDateFilter(
+                    this.getPublishedDate(record)
+                );
 
-                if (dateFrom && (!date || date < dateFrom)) {
+                if (dateFrom !== null &&
+                    (date === null || date < dateFrom)) {
                     return false;
                 }
 
-                if (dateTo && (!date || date > dateTo)) {
+                if (dateTo !== null &&
+                    (date === null || date > dateTo)) {
                     return false;
                 }
 
@@ -1075,6 +1803,8 @@
             if (!total) {
                 body.replaceChildren(
                     this.createStateRow(
+                        this.viewMode === "drafts" ?
+                            "No saved drafts match your filters." :
                         this.records.length ?
                             "No circulars match your filters." :
                             "No circulars are available."
@@ -1116,10 +1846,30 @@
             const numberCell = this.createCell("row-number", String(number));
             const circularCell = document.createElement("td");
             const circularNumber = document.createElement("strong");
+            const circularNumberLine = document.createElement("div");
 
+            circularNumberLine.className = "circular-number-line";
             circularNumber.textContent =
                 this.asText(record.circularNumber) || "—";
-            circularCell.appendChild(circularNumber);
+            circularNumberLine.appendChild(circularNumber);
+
+            if (this.isImportantActive(record)) {
+
+                const importantIndicator =
+                    document.createElement("span");
+
+                importantIndicator.className = "important-indicator";
+                importantIndicator.setAttribute("role", "img");
+                importantIndicator.setAttribute(
+                    "aria-label",
+                    "Important circular"
+                );
+                importantIndicator.title = "Important circular";
+                importantIndicator.textContent = "★";
+                circularNumberLine.appendChild(importantIndicator);
+            }
+
+            circularCell.appendChild(circularNumberLine);
 
             const subjectCell = this.createCell(
                 "subject-cell",
@@ -1152,8 +1902,36 @@
 
             const downloadsCell = document.createElement("td");
             const downloads = document.createElement("div");
+            const annexuresCell = document.createElement("td");
+            const annexures = document.createElement("div");
 
             downloads.className = "downloads";
+            annexures.className = "downloads annexure-downloads";
+
+            const annexureDetails =
+                this.getAnnexureDetails(record);
+
+            if (annexureDetails === null) {
+                annexures.textContent = "Annexure data unavailable";
+            }
+            else if (annexureDetails.length) {
+                for (const annexure of annexureDetails) {
+                    this.appendFileLink(
+                        annexures,
+                        annexure.fileEntryId,
+                        annexure.url || annexure.filePath ||
+                            annexure.fileName,
+                        annexure.name,
+                        annexure.name
+                    );
+                }
+            }
+            else {
+                annexures.textContent = "—";
+            }
+
+            annexuresCell.appendChild(annexures);
+
             this.appendFileLink(
                 downloads,
                 record.englishFileEntryID,
@@ -1175,13 +1953,39 @@
 
             downloadsCell.appendChild(downloads);
 
+            const actionsCell = document.createElement("td");
+
+            if (record.id != null) {
+                const editButton = document.createElement("button");
+                const deleteButton = document.createElement("button");
+                const actions = document.createElement("div");
+
+                actions.className = "row-actions";
+                editButton.className = "edit-draft-button";
+                editButton.type = "button";
+                editButton.dataset.editCircularId = String(record.id);
+                editButton.textContent = "Edit";
+                deleteButton.className = "delete-circular-button";
+                deleteButton.type = "button";
+                deleteButton.dataset.deleteCircularId =
+                    String(record.id);
+                deleteButton.textContent = "Delete";
+                actions.append(editButton, deleteButton);
+                actionsCell.appendChild(actions);
+            }
+            else {
+                actionsCell.textContent = "—";
+            }
+
             row.append(
                 numberCell,
                 circularCell,
                 subjectCell,
                 departmentCell,
                 publishedCell,
-                downloadsCell
+                annexuresCell,
+                downloadsCell,
+                actionsCell
             );
 
             return row;
@@ -1375,7 +2179,7 @@
             const cell = document.createElement("td");
 
             cell.className = "table-state";
-            cell.colSpan = 6;
+            cell.colSpan = 8;
             cell.textContent = message;
             row.appendChild(cell);
 
@@ -1460,6 +2264,31 @@
 
             return /^\d{4}-\d{2}-\d{2}$/.test(createdDate) ?
                 createdDate : "";
+        }
+
+        parseDateFilter(value) {
+            const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(
+                this.asText(value)
+            );
+
+            if (!match) {
+                return null;
+            }
+
+            const year = Number(match[1]);
+            const month = Number(match[2]);
+            const day = Number(match[3]);
+            const timestamp = Date.UTC(year, month - 1, day);
+            const parsedDate = new Date(timestamp);
+
+            if (parsedDate.getUTCFullYear() !== year ||
+                parsedDate.getUTCMonth() !== month - 1 ||
+                parsedDate.getUTCDate() !== day) {
+
+                return null;
+            }
+
+            return timestamp;
         }
 
         getPublishedDisplay(record) {
