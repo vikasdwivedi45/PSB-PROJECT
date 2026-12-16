@@ -943,7 +943,7 @@ class DocumentUpload extends HTMLElement {
                                 accept=".pdf,application/pdf" multiple disabled />
                             <small class="annexure-folder-message"
                                 id="annexure-folder-message" aria-live="polite">
-                                Select a department to load its Annexure folders.
+                                Select a department to load its Annexure Files folder.
                             </small>
                             <div class="annexure-files-list"
                                 id="annexure-existing-list"></div>
@@ -1215,7 +1215,7 @@ class DocumentUpload extends HTMLElement {
             else {
                 this.annexureFolders = [];
                 this.renderAnnexureSelection(
-                    "Select a department to load its Annexure folders."
+                    'Select a department to load its "Annexure Files" folder.'
                 );
             }
 
@@ -1232,7 +1232,7 @@ class DocumentUpload extends HTMLElement {
         else {
             this.annexureFolders = [];
             this.renderAnnexureSelection(
-                "Select a department to load its Annexure folders."
+                'Select a department to load its "Annexure Files" folder.'
             );
         }
     }
@@ -1460,7 +1460,7 @@ class DocumentUpload extends HTMLElement {
         }
 
         this.getElement("#departmentReferenceNumber").value =
-            String(record.departmentReferenceNumbe || "");
+            String(record.departmentReferenceNumber || "");
         this.getElement("#circularMenu").value =
             String(record.circularMenuEntryID || "");
         this.selectedCircularMenu =
@@ -1999,7 +1999,7 @@ class DocumentUpload extends HTMLElement {
         if (!department) {
             this.annexureFolders = [];
             this.renderAnnexureSelection(
-                "Select a department to load its Annexure folders."
+                'Select a department to load its "Annexure Files" folder.'
             );
             return;
         }
@@ -2031,43 +2031,41 @@ class DocumentUpload extends HTMLElement {
 
             if (!Array.isArray(result.folders)) {
                 throw new Error(
-                    "Annexure folder API response has no folders list."
+                    'Annexure folder API response has no "Annexure Files" folder list.'
                 );
             }
 
             this.annexureFolders = result.folders.filter(
                 (folder) =>
                     folder && typeof folder.name === "string" &&
-                    folder.name.trim()
+                    folder.name.trim() === "Annexure Files"
             );
             this.renderAnnexureSelection();
         }
         catch (error) {
             this.annexureFolders = [];
             this.renderAnnexureSelection(
-                `Unable to load Annexure folders: ${error.message}`,
+                `Unable to load the Annexure Files folder: ${error.message}`,
                 true
             );
         }
     }
 
-    getAvailableAnnexureFolders() {
-        const occupiedFolders = new Set(
-            this.existingAnnexureFiles.map(
-                (annexure) => annexure.name
-            )
-        );
-        const available = this.annexureFolders.filter(
-            (folder) => !occupiedFolders.has(folder.name)
-        );
-
-        return available;
+    getAnnexureReplacement(index) {
+        return this.removedAnnexureFiles[index] || null;
     }
 
-    getAnnexureReplacement(folderName) {
-        return this.removedAnnexureFiles.find(
-            (annexure) => annexure.name === folderName
-        ) || null;
+    getNextAnnexureLabel(annexureDetails) {
+        const existingLabels = new Set(
+            annexureDetails.map((annexure) => annexure.name)
+        );
+        let index = 1;
+
+        while (existingLabels.has(`Annexure ${index}`)) {
+            index++;
+        }
+
+        return `Annexure ${index}`;
     }
 
     renderAnnexureSelection(message = null, isError = false) {
@@ -2078,15 +2076,9 @@ class DocumentUpload extends HTMLElement {
             this.getElement("#annexure-selected-list");
         const messageElement =
             this.getElement("#annexure-folder-message");
-        const availableFolders =
-            this.getAvailableAnnexureFolders();
-        const selectableCount =
-            this.annexureFolders.length -
-            this.existingAnnexureFiles.length;
 
         fileInput.disabled =
-            this.annexureFolders.length === 0 ||
-            availableFolders.length <= this.annexureFiles.length;
+            this.annexureFolders.length === 0;
         existingList.replaceChildren();
         selectedList.replaceChildren();
 
@@ -2095,11 +2087,11 @@ class DocumentUpload extends HTMLElement {
         }
         else if (!this.annexureFolders.length) {
             messageElement.textContent =
-                "No Annexure folders are configured for this department and financial year. Annexure files are optional.";
+                'The "Annexure Files" folder is not configured for this department and financial year. Annexure files are optional.';
         }
         else {
             messageElement.textContent =
-                `${this.annexureFolders.length} Annexure folder(s) available; ${Math.max(0, selectableCount - this.annexureFiles.length)} additional file(s) can be selected.`;
+                'Files will be saved in the "Annexure Files" folder. You can select multiple PDF files (up to 10 MB each).';
         }
 
         messageElement.classList.toggle(
@@ -2120,15 +2112,11 @@ class DocumentUpload extends HTMLElement {
         });
 
         this.annexureFiles.forEach((file, index) => {
-            const targetFolder =
-                availableFolders[index] ||
-                this.annexureFolders[
-                    this.existingAnnexureFiles.length + index
-                ];
-
             selectedList.appendChild(
                 this.createAnnexureFileRow(
-                    targetFolder ? targetFolder.name : "Annexure",
+                    this.annexureFolders[0] ?
+                        this.annexureFolders[0].name :
+                        "Annexure Files",
                     file.name,
                     index
                 )
@@ -2208,9 +2196,6 @@ class DocumentUpload extends HTMLElement {
 
     handleAnnexureSelection(fileList) {
         const selectedFiles = Array.from(fileList || []);
-        const availableCount =
-            this.annexureFolders.length -
-            this.existingAnnexureFiles.length;
         const mergedFiles = [...this.annexureFiles];
 
         for (const file of selectedFiles) {
@@ -2236,14 +2221,6 @@ class DocumentUpload extends HTMLElement {
         }
 
         this.getElement("#annexureFiles").value = "";
-
-        if (mergedFiles.length > availableCount) {
-            this.renderAnnexureSelection(
-                `This department has ${this.annexureFolders.length} Annexure folder(s), with ${Math.max(0, availableCount)} slot(s) available for additional files.`,
-                true
-            );
-            return;
-        }
 
         this.annexureFiles = mergedFiles;
         this.renderAnnexureSelection();
@@ -2904,7 +2881,18 @@ class DocumentUpload extends HTMLElement {
         });
 
         if (fileType === "Annexure") {
-            params.set("folderName", String(metadata.name || ""));
+            const folderName = String(
+                metadata.folderName ||
+                this.getAnnexureStorageFolder(metadata)
+            );
+
+            if (!folderName) {
+                throw new Error(
+                    "The Annexure storage folder could not be determined."
+                );
+            }
+
+            params.set("folderName", folderName);
         }
         else {
             params.set("language", fileType);
@@ -2925,7 +2913,17 @@ class DocumentUpload extends HTMLElement {
         await this.parseResponse(response);
     }
 
-    async getCurrentUserAuditData() {
+    getAnnexureStorageFolder(metadata) {
+        const path = String(
+            metadata && (metadata.url || metadata.filePath) || ""
+        ).split(/[?#]/)[0].replace(/\\/g, "/");
+        const segments = path.split("/").filter(Boolean);
+
+        return segments.length > 1 ?
+            segments[segments.length - 2] : "";
+    }
+
+    async getCurrentUserDetails() {
         const response = await this.fetchWithAuth(
             `${this.apiBaseURL}/circular/current-user`,
             {
@@ -2939,9 +2937,21 @@ class DocumentUpload extends HTMLElement {
         );
         const result = await this.parseResponse(response);
 
-        if (!result.screenName || !result.updatedAt) {
+        if (!result.screenName) {
             throw new Error(
-                "The current user or update time could not be determined."
+                "The current user's screen name could not be determined."
+            );
+        }
+
+        return result;
+    }
+
+    async getCurrentUserAuditData() {
+        const result = await this.getCurrentUserDetails();
+
+        if (!result.updatedAt) {
+            throw new Error(
+                "The current user's update time could not be determined."
             );
         }
 
@@ -3036,6 +3046,8 @@ class DocumentUpload extends HTMLElement {
                 this.getElement("#circularNo").value.trim(),
 
             circularStatus: status,
+            circularAddedBy: this.draftRecord ?
+                this.draftRecord.circularAddedBy || null : null,
             importantFromDate: importantFromDate,
             importantToDate: importantToDate,
             annexureDetails: JSON.stringify(annexureDetails),
@@ -3049,9 +3061,7 @@ class DocumentUpload extends HTMLElement {
             departmentName:
                 selectedDepartment.name,
 
-            // Exact configured field spelling:
-            // departmentReferenceNumbe (without final "r")
-            departmentReferenceNumbe:
+            departmentReferenceNumber:
                 departmentReferenceNumber,
 
             // Financial year returned by the Java details API
@@ -3274,12 +3284,11 @@ class DocumentUpload extends HTMLElement {
                 }
             }
 
-            if (this.annexureFiles.length >
-                this.annexureFolders.length -
-                    this.existingAnnexureFiles.length) {
+            if (this.annexureFiles.length &&
+                !this.annexureFolders.length) {
 
                 throw new Error(
-                    "The selected Annexure files exceed the number of Annexure folders available for this department."
+                    'Create an "Annexure Files" folder for this department and financial year before uploading annexures.'
                 );
             }
 
@@ -3324,6 +3333,8 @@ class DocumentUpload extends HTMLElement {
         let annexureUploadCount = 0;
 
         try {
+            const circularAddedBy = this.draftRecord ? null :
+                String((await this.getCurrentUserDetails()).screenName);
             const uploadToDraftFolder =
                 status === "Draft" ||
                 (this.draftRecord &&
@@ -3425,43 +3436,43 @@ class DocumentUpload extends HTMLElement {
             const annexureDetails = [
                 ...this.existingAnnexureFiles
             ];
-            const availableAnnexureFolders =
-                this.getAvailableAnnexureFolders();
+            const annexureFolder = this.annexureFolders[0];
 
             for (let index = 0;
                 index < this.annexureFiles.length;
                 index++) {
 
                 const file = this.annexureFiles[index];
-                const folder = availableAnnexureFolders[index];
                 const replacement =
-                    folder && this.getAnnexureReplacement(folder.name);
+                    this.getAnnexureReplacement(index);
 
-                if (!folder) {
+                if (!annexureFolder) {
                     throw new Error(
-                        "An Annexure folder is no longer available. Refresh the department selection and try again."
+                        'The "Annexure Files" folder is no longer available. Refresh the department selection and try again.'
                     );
                 }
 
                 this.setSubmissionProgress(
-                    `Uploading ${folder.name}...`
+                    `Uploading Annexure file ${index + 1}...`
                 );
 
                 const result = await this.uploadSingleAnnexure(
                     file,
-                    folder.name,
+                    annexureFolder.name,
                     replacement
                 );
                 annexureUploadCount++;
 
                 if (!result.fileEntryId || !result.filePath) {
                     throw new Error(
-                        `${folder.name} uploaded, but the API did not return its file entry ID or path.`
+                        `Annexure file ${index + 1} uploaded, but the API did not return its file entry ID or path.`
                     );
                 }
 
                 const annexure = {
-                    name: folder.name,
+                    name: replacement ? replacement.name :
+                        this.getNextAnnexureLabel(annexureDetails),
+                    folderName: annexureFolder.name,
                     url: String(result.filePath),
                     fileEntryId: Number(result.fileEntryId),
                     fileUuid: String(result.fileUuid || ""),
@@ -3491,6 +3502,10 @@ class DocumentUpload extends HTMLElement {
                     circularObjectPayload,
                     await this.getCurrentUserAuditData()
                 );
+            }
+            else {
+                circularObjectPayload.circularAddedBy =
+                    circularAddedBy;
             }
 
             console.log(

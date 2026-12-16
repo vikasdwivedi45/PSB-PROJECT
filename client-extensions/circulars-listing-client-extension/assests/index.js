@@ -1772,7 +1772,7 @@ import { matchesWeekCircular } from "./week.js";
                         record.englishTitle,
                         record.hindiTitle,
                         record.departmentName,
-                        record.departmentReferenceNumbe,
+                        record.departmentReferenceNumber,
                         record.financialYear
                     ].map((value) => this.asText(value))
                         .join(" ")
@@ -1885,9 +1885,9 @@ import { matchesWeekCircular } from "./week.js";
             departmentName.textContent =
                 this.asText(record.departmentName) || "—";
             reference.textContent =
-                record.departmentReferenceNumbe ?
+                record.departmentReferenceNumber ?
                     "Ref: " + this.asText(
-                        record.departmentReferenceNumbe
+                        record.departmentReferenceNumber
                     ) : "";
             departmentCell.append(departmentName, reference);
 

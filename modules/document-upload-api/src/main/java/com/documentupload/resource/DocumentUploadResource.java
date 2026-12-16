@@ -51,7 +51,6 @@ import java.time.format.DateTimeParseException;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -66,6 +65,7 @@ import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
@@ -82,7 +82,7 @@ import org.osgi.service.component.annotations.Reference;
     },
     service = DocumentUploadResource.class
 )
-@Path("/circular")
+@Path("/{contentType}")
 public class DocumentUploadResource {
 
     private static final Log _log =
@@ -94,6 +94,7 @@ public class DocumentUploadResource {
     private static final Object _UPLOAD_LOCK = new Object();
 
     private static final String CIRCULARS_FOLDER = "Circulars";
+    private static final String POLICIES_FOLDER = "Policies";
 
     private static final Set<String> ALLOWED_EXTENSIONS =
         new HashSet<>(
@@ -109,7 +110,9 @@ public class DocumentUploadResource {
     private static final Pattern REFERENCE_PATTERN =
         Pattern.compile("^[\\p{L}\\p{N}/._-]{1,100}$");
 
-    private static final Pattern ANNEXURE_FOLDER_PATTERN =
+    private static final String ANNEXURE_FOLDER_NAME = "Annexure Files";
+
+    private static final Pattern LEGACY_ANNEXURE_FOLDER_PATTERN =
         Pattern.compile("^Annexure\\s*(\\d+)$", Pattern.CASE_INSENSITIVE);
 
     @Reference
@@ -124,15 +127,24 @@ public class DocumentUploadResource {
     @GET
     @Path("/current-user")
     @Produces(MediaType.APPLICATION_JSON)
-    public Response getCurrentUser(@Context HttpServletRequest request) {
+    public Response getCurrentUser(
+        @PathParam("contentType") String contentType,
+        @Context HttpServletRequest request) {
 
         try {
+            if (getDocumentRootFolder(contentType) == null) {
+                return recordError(contentType,
+                    Response.Status.BAD_REQUEST,
+                    "Unsupported document type."
+                );
+            }
+
             long userId = PortalUtil.getUserId(request);
 
             if (userId <= 0) {
-                return error(
+                return recordError(contentType,
                     Response.Status.UNAUTHORIZED,
-                    "Please sign in to update this circular."
+                    "Please sign in to update this record."
                 );
             }
 
@@ -154,11 +166,11 @@ public class DocumentUploadResource {
             return Response.ok(json.toString()).build();
         }
         catch (Exception exception) {
-            _log.error("Unable to retrieve circular update audit details.", exception);
+            _log.error("Unable to retrieve update audit details.", exception);
 
-            return error(
+            return recordError(contentType,
                 Response.Status.INTERNAL_SERVER_ERROR,
-                "Unable to retrieve circular update audit details."
+                "Unable to retrieve update audit details."
             );
         }
     }
@@ -171,15 +183,25 @@ public class DocumentUploadResource {
     @Path("/details")
     @Produces(MediaType.APPLICATION_JSON)
     public Response getCircularDetails(
+        @PathParam("contentType") String contentType,
         @QueryParam("department") String department,
         @Context HttpServletRequest request) {
 
         try {
+            String documentRootFolder =
+                getDocumentRootFolder(contentType);
+
+            if (documentRootFolder == null) {
+                return recordError(contentType,
+                    Response.Status.BAD_REQUEST,
+                    "Unsupported document type."
+                );
+            }
 
             long userId = PortalUtil.getUserId(request);
 
             if (userId <= 0) {
-                return error(
+                return recordError(contentType,
                     Response.Status.UNAUTHORIZED,
                     "Please sign in to continue."
                 );
@@ -188,40 +210,30 @@ public class DocumentUploadResource {
             department = normalizeDepartment(department);
 
             if (!isValidDepartment(department)) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Invalid department selected."
                 );
             }
 
-            long globalGroupId = getGlobalGroupId(request);
+            long globalGroupId =
+                getDepartmentAssetLibraryGroupId(request, department);
 
             Folder circularsFolder = findFolder(
                 globalGroupId,
                 DLFolderConstants.DEFAULT_PARENT_FOLDER_ID,
-                CIRCULARS_FOLDER
+                documentRootFolder
             );
 
             if (circularsFolder == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.NOT_FOUND,
-                    "Circulars folder not found."
+                    "The department Asset Library or " +
+                        documentRootFolder + " folder was not found."
                 );
             }
 
-            Folder departmentFolder = findFolder(
-                globalGroupId,
-                circularsFolder.getFolderId(),
-                department
-            );
-
-            if (departmentFolder == null) {
-                return error(
-                    Response.Status.NOT_FOUND,
-                    "The department folder does not exist in Documents and Media. " +
-                        "Please create it under Circulars before uploading."
-                );
-            }
+            Folder departmentFolder = circularsFolder;
 
             String currentFinancialYear =
                 getCurrentFinancialYear();
@@ -233,7 +245,7 @@ public class DocumentUploadResource {
             );
 
             if (currentYearFolder == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.NOT_FOUND,
                     "Current financial year folder not found: " +
                         currentFinancialYear
@@ -253,7 +265,7 @@ public class DocumentUploadResource {
             );
 
             if (englishFolder == null || hindiFolder == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.NOT_FOUND,
                     "English or Hindi folder is missing."
                 );
@@ -272,13 +284,13 @@ public class DocumentUploadResource {
         catch (Exception exception) {
 
             _log.error(
-                "Unable to retrieve circular details.",
+                "Unable to retrieve document details.",
                 exception
             );
 
-            return error(
+            return recordError(contentType,
                 Response.Status.INTERNAL_SERVER_ERROR,
-                "Unable to retrieve circular details."
+                "Unable to retrieve document details."
             );
         }
     }
@@ -287,15 +299,26 @@ public class DocumentUploadResource {
     @Path("/annexure-folders")
     @Produces(MediaType.APPLICATION_JSON)
     public Response getAnnexureFolders(
+        @PathParam("contentType") String contentType,
         @QueryParam("department") String department,
         @QueryParam("year") String year,
         @Context HttpServletRequest request) {
 
         try {
+            String documentRootFolder =
+                getDocumentRootFolder(contentType);
+
+            if (documentRootFolder == null) {
+                return recordError(contentType,
+                    Response.Status.BAD_REQUEST,
+                    "Unsupported document type."
+                );
+            }
+
             long userId = PortalUtil.getUserId(request);
 
             if (userId <= 0) {
-                return error(
+                return recordError(contentType,
                     Response.Status.UNAUTHORIZED,
                     "Please sign in to retrieve Annexure folders."
                 );
@@ -307,25 +330,21 @@ public class DocumentUploadResource {
             if (!isValidDepartment(department) ||
                 !YEAR_PATTERN.matcher(year).matches()) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "A valid department and financial year are required."
                 );
             }
 
-            long globalGroupId = getGlobalGroupId(request);
+            long globalGroupId =
+                getDepartmentAssetLibraryGroupId(request, department);
             Folder circularsFolder = findFolder(
                 globalGroupId,
                 DLFolderConstants.DEFAULT_PARENT_FOLDER_ID,
-                CIRCULARS_FOLDER
+                documentRootFolder
             );
 
-            Folder departmentFolder = circularsFolder == null ? null :
-                findFolder(
-                    globalGroupId,
-                    circularsFolder.getFolderId(),
-                    department
-                );
+            Folder departmentFolder = circularsFolder;
             Folder yearFolder = departmentFolder == null ? null :
                 findFolder(
                     globalGroupId,
@@ -334,7 +353,7 @@ public class DocumentUploadResource {
                 );
 
             if (yearFolder == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.NOT_FOUND,
                     "The department's financial-year folder was not found."
                 );
@@ -367,7 +386,7 @@ public class DocumentUploadResource {
         catch (Exception exception) {
             _log.error("Unable to retrieve Annexure folders.", exception);
 
-            return error(
+            return recordError(contentType,
                 Response.Status.INTERNAL_SERVER_ERROR,
                 "Unable to retrieve Annexure folders."
             );
@@ -379,6 +398,7 @@ public class DocumentUploadResource {
     @Consumes(MediaType.APPLICATION_OCTET_STREAM)
     @Produces(MediaType.APPLICATION_JSON)
     public Response uploadAnnexure(
+        @PathParam("contentType") String contentType,
         @QueryParam("department") String department,
         @QueryParam("year") String year,
         @QueryParam("circularNo") String circularNo,
@@ -391,10 +411,20 @@ public class DocumentUploadResource {
         InputStream inputStream) {
 
         try {
+            String documentRootFolder =
+                getDocumentRootFolder(contentType);
+
+            if (documentRootFolder == null) {
+                return recordError(contentType,
+                    Response.Status.BAD_REQUEST,
+                    "Unsupported document type."
+                );
+            }
+
             long userId = PortalUtil.getUserId(request);
 
             if (userId <= 0) {
-                return error(
+                return recordError(contentType,
                     Response.Status.UNAUTHORIZED,
                     "Please sign in to upload Annexure files."
                 );
@@ -410,7 +440,7 @@ public class DocumentUploadResource {
             if (!isValidDepartment(department) ||
                 !YEAR_PATTERN.matcher(year).matches()) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "A valid department and financial year are required."
                 );
@@ -419,16 +449,16 @@ public class DocumentUploadResource {
             if (circularNo.isEmpty() || circularNo.length() > 50 ||
                 containsControlCharacters(circularNo)) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
-                    "Invalid circular number."
+                    "Invalid record number."
                 );
             }
 
             String fileName = decodeHeaderValue(encodedFileName);
 
             if (fileName == null || fileName.trim().isEmpty()) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Annexure PDF file name is required."
                 );
@@ -441,14 +471,14 @@ public class DocumentUploadResource {
                 containsControlCharacters(fileName) ||
                 !"pdf".equals(getExtension(fileName))) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Annexure files must be PDF files with a valid file name."
                 );
             }
 
             if (inputStream == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Annexure file content is missing."
                 );
@@ -459,38 +489,34 @@ public class DocumentUploadResource {
             );
 
             if (fileBytes.length == 0) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Please select an Annexure PDF."
                 );
             }
 
             if (fileBytes.length > MAX_FILE_SIZE) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Annexure PDF files must not exceed 10 MB."
                 );
             }
 
             if (!hasPDFSignature(fileBytes)) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "The selected Annexure file is not a valid PDF."
                 );
             }
 
-            long globalGroupId = getGlobalGroupId(request);
+            long globalGroupId =
+                getDepartmentAssetLibraryGroupId(request, department);
             Folder circularsFolder = findFolder(
                 globalGroupId,
                 DLFolderConstants.DEFAULT_PARENT_FOLDER_ID,
-                CIRCULARS_FOLDER
+                documentRootFolder
             );
-            Folder departmentFolder = circularsFolder == null ? null :
-                findFolder(
-                    globalGroupId,
-                    circularsFolder.getFolderId(),
-                    department
-                );
+            Folder departmentFolder = circularsFolder;
             Folder yearFolder = departmentFolder == null ? null :
                 findFolder(
                     globalGroupId,
@@ -499,27 +525,23 @@ public class DocumentUploadResource {
                 );
 
             if (yearFolder == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.NOT_FOUND,
                     "The department's financial-year folder was not found."
                 );
             }
 
-            Folder annexureFolder = null;
+            Folder annexureFolder = findFolder(
+                globalGroupId,
+                yearFolder.getFolderId(),
+                ANNEXURE_FOLDER_NAME
+            );
 
-            for (Folder candidate : getAnnexureFolders(
-                    globalGroupId, yearFolder.getFolderId())) {
-
-                if (candidate.getName().equals(folderName)) {
-                    annexureFolder = candidate;
-                    break;
-                }
-            }
-
-            if (annexureFolder == null) {
-                return error(
+            if (annexureFolder == null ||
+                !ANNEXURE_FOLDER_NAME.equals(folderName)) {
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
-                    "The requested Annexure folder is not configured for this department and financial year."
+                    "The Annexure Files folder is not configured for this department and financial year."
                 );
             }
 
@@ -534,72 +556,74 @@ public class DocumentUploadResource {
                     if (!isValidDepartment(sourceDepartment) ||
                         !YEAR_PATTERN.matcher(sourceYear).matches()) {
 
-                        return error(
+                        return recordError(contentType,
                             Response.Status.BAD_REQUEST,
                             "A valid source department and financial year are required for replacement."
                         );
                     }
 
-                    Folder sourceDepartmentFolder = findFolder(
-                        globalGroupId,
-                        circularsFolder.getFolderId(),
-                        sourceDepartment
+                    long sourceRepositoryId =
+                        getDepartmentAssetLibraryGroupId(
+                            request, sourceDepartment);
+                    Folder sourceCircularsFolder = findFolder(
+                        sourceRepositoryId,
+                        DLFolderConstants.DEFAULT_PARENT_FOLDER_ID,
+                        documentRootFolder
                     );
+                    Folder sourceDepartmentFolder =
+                        sourceCircularsFolder;
                     Folder sourceYearFolder =
                         sourceDepartmentFolder == null ? null :
                             findFolder(
-                                globalGroupId,
+                                sourceRepositoryId,
                                 sourceDepartmentFolder.getFolderId(),
                                 sourceYear
                             );
                     Folder sourceAnnexureFolder =
                         sourceYearFolder == null ? null :
-                            findFolder(
-                                globalGroupId,
+                            findFolderById(
+                                sourceRepositoryId,
                                 sourceYearFolder.getFolderId(),
-                                folderName
+                                replacedFile.getFolderId()
                             );
+                    String sourceFolderName =
+                        sourceAnnexureFolder == null ? "" :
+                            sourceAnnexureFolder.getName();
+                    boolean validSourceFolder =
+                        ANNEXURE_FOLDER_NAME.equals(sourceFolderName) ||
+                        LEGACY_ANNEXURE_FOLDER_PATTERN.matcher(
+                            sourceFolderName
+                        ).matches();
 
-                    if (replacedFile.getRepositoryId() != globalGroupId ||
+                    if (replacedFile.getRepositoryId() !=
+                            sourceRepositoryId ||
                         sourceAnnexureFolder == null ||
+                        !validSourceFolder ||
                         replacedFile.getFolderId() !=
                             sourceAnnexureFolder.getFolderId() ||
                         !containsFileEntry(
-                            globalGroupId,
-                            circularsFolder.getFolderId(),
+                            sourceRepositoryId,
+                            sourceCircularsFolder.getFolderId(),
                             replaceFileEntryId
                         ) ||
                         !circularNo.equals(
                             getDescriptionValue(
                                 replacedFile.getDescription(),
-                                "Circular Number"
+                                getRecordNumberField(contentType)
                             )
                         ) ||
-                        !annexureFolder.getName().equals(
+                        !sourceFolderName.equals(
                             getDescriptionValue(
                                 replacedFile.getDescription(),
                                 "Annexure Folder"
                             )
                         )) {
 
-                        return error(
+                        return recordError(contentType,
                             Response.Status.FORBIDDEN,
-                            "The replacement file does not belong to this circular and Annexure folder."
+                            "The replacement file does not belong to this record's Annexure files."
                         );
                     }
-                }
-
-                if (hasCircularAnnexure(
-                        globalGroupId,
-                        annexureFolder.getFolderId(),
-                        circularNo,
-                        replaceFileEntryId)) {
-
-                    return error(
-                        Response.Status.CONFLICT,
-                        "This circular already has a file in " +
-                            annexureFolder.getName() + "."
-                    );
                 }
 
                 String safeCircularNumber = circularNo.replaceAll(
@@ -610,9 +634,23 @@ public class DocumentUploadResource {
                     safeCircularNumber + "-" + fileName;
 
                 if (storedFileName.length() > 255) {
-                    return error(
+                    return recordError(contentType,
                         Response.Status.BAD_REQUEST,
-                        "The circular-number prefix makes the Annexure file name exceed 255 characters."
+                        "The record-number prefix makes the Annexure file name exceed 255 characters."
+                    );
+                }
+
+                if (hasCircularAnnexureFileName(
+                        globalGroupId,
+                        annexureFolder.getFolderId(),
+                        contentType,
+                        circularNo,
+                        storedFileName,
+                        replaceFileEntryId)) {
+
+                    return recordError(contentType,
+                        Response.Status.CONFLICT,
+                        "This record already has an Annexure file with the same file name."
                     );
                 }
 
@@ -644,10 +682,11 @@ public class DocumentUploadResource {
                     }
 
                     String description =
-                        "Circular Annexure" +
+                        getRecordTypeName(contentType) + " Annexure" +
                         " | Department: " + department +
                         " | Financial Year: " + year +
-                        " | Circular Number: " + circularNo +
+                        " | " + getRecordNumberField(contentType) +
+                            ": " + circularNo +
                         " | Annexure Folder: " +
                             annexureFolder.getName();
 
@@ -659,7 +698,10 @@ public class DocumentUploadResource {
                             storedFileName,
                             StringPool.BLANK,
                             description,
-                            "Updated circular Annexure",
+                            "Updated " +
+                                getRecordTypeName(contentType)
+                                    .toLowerCase(Locale.ROOT) +
+                                " Annexure",
                             DLVersionNumberIncrease.MAJOR,
                             tempFile,
                             null,
@@ -702,8 +744,8 @@ public class DocumentUploadResource {
                 }
 
                 String filePath =
-                    CIRCULARS_FOLDER + "/" +
-                    department + "/" + year + "/" +
+                    documentRootFolder + "/" +
+                    year + "/" +
                     annexureFolder.getName() + "/" +
                     fileEntry.getFileName();
 
@@ -718,7 +760,11 @@ public class DocumentUploadResource {
                 json.put("fileName", fileEntry.getFileName());
                 json.put("filePath", filePath);
                 json.put("folderName", annexureFolder.getName());
-                json.put("circularNo", circularNo);
+                json.put(
+                    "policy".equalsIgnoreCase(contentType) ?
+                        "policyNo" : "circularNo",
+                    circularNo
+                );
 
                 return Response.ok(json.toString()).build();
             }
@@ -726,7 +772,7 @@ public class DocumentUploadResource {
         catch (Exception exception) {
             _log.error("Unable to upload Annexure PDF.", exception);
 
-            return error(
+            return recordError(contentType,
                 Response.Status.INTERNAL_SERVER_ERROR,
                 "Unable to upload Annexure PDF."
             );
@@ -742,6 +788,7 @@ public class DocumentUploadResource {
     @Path("/move-file")
     @Produces(MediaType.APPLICATION_JSON)
     public Response moveCircularFile(
+        @PathParam("contentType") String contentType,
         @QueryParam("fileEntryId") long fileEntryId,
         @QueryParam("language") String language,
         @QueryParam("circularNo") String circularNo,
@@ -753,12 +800,22 @@ public class DocumentUploadResource {
         @Context HttpServletRequest request) {
 
         try {
+            String documentRootFolder =
+                getDocumentRootFolder(contentType);
+
+            if (documentRootFolder == null) {
+                return recordError(contentType,
+                    Response.Status.BAD_REQUEST,
+                    "Unsupported document type."
+                );
+            }
+
             long userId = PortalUtil.getUserId(request);
 
             if (userId <= 0) {
-                return error(
+                return recordError(contentType,
                     Response.Status.UNAUTHORIZED,
-                    "Please sign in to move circular files."
+                    "Please sign in to move document files."
                 );
             }
 
@@ -778,78 +835,73 @@ public class DocumentUploadResource {
                 targetYear == null ||
                 !YEAR_PATTERN.matcher(targetYear).matches()) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
-                    "Invalid circular file move details."
+                    "Invalid document file move details."
                 );
             }
 
-            long globalGroupId = getGlobalGroupId(request);
-            Folder circularsFolder = findFolder(
-                globalGroupId,
+            long sourceRepositoryId =
+                getDepartmentAssetLibraryGroupId(
+                    request, sourceDepartment);
+            long targetRepositoryId =
+                getDepartmentAssetLibraryGroupId(
+                    request, targetDepartment);
+            Folder sourceCircularsFolder = findFolder(
+                sourceRepositoryId,
                 DLFolderConstants.DEFAULT_PARENT_FOLDER_ID,
-                CIRCULARS_FOLDER
+                documentRootFolder
+            );
+            Folder targetCircularsFolder = findFolder(
+                targetRepositoryId,
+                DLFolderConstants.DEFAULT_PARENT_FOLDER_ID,
+                documentRootFolder
             );
 
-            if (circularsFolder == null) {
-                return error(
+            if (sourceCircularsFolder == null ||
+                targetCircularsFolder == null) {
+                return recordError(contentType,
                     Response.Status.NOT_FOUND,
-                    "Circulars folder not found."
+                    "The source or target department Asset Library or " +
+                        documentRootFolder + " folder was not found."
                 );
             }
 
-            Folder sourceDepartmentFolder = findFolder(
-                globalGroupId,
-                circularsFolder.getFolderId(),
-                sourceDepartment
-            );
-            Folder targetDepartmentFolder = findFolder(
-                globalGroupId,
-                circularsFolder.getFolderId(),
-                targetDepartment
-            );
-
-            if (sourceDepartmentFolder == null ||
-                targetDepartmentFolder == null) {
-
-                return error(
-                    Response.Status.NOT_FOUND,
-                    "The source or target department folder was not found."
-                );
-            }
+            Folder sourceDepartmentFolder = sourceCircularsFolder;
+            Folder targetDepartmentFolder = targetCircularsFolder;
 
             Folder sourceYearFolder = findFolder(
-                globalGroupId,
+                sourceRepositoryId,
                 sourceDepartmentFolder.getFolderId(),
                 sourceYear
             );
             Folder targetYearFolder = findFolder(
-                globalGroupId,
+                targetRepositoryId,
                 targetDepartmentFolder.getFolderId(),
                 targetYear
             );
 
             if (sourceYearFolder == null || targetYearFolder == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.NOT_FOUND,
                     "The source or target financial-year folder was not found."
                 );
             }
 
             Folder targetDraftsFolder = findFolder(
-                globalGroupId,
+                targetRepositoryId,
                 targetYearFolder.getFolderId(),
                 "Drafts"
             );
             Folder targetDraftLanguageFolder =
                 targetDraftsFolder == null ? null :
                     findFolder(
-                        globalGroupId,
+                        targetRepositoryId,
                         targetDraftsFolder.getFolderId(),
                         language
                     );
             Folder targetFinalLanguageFolder = findFolder(
-                globalGroupId,
+                targetRepositoryId,
                 targetYearFolder.getFolderId(),
                 language
             );
@@ -858,7 +910,7 @@ public class DocumentUploadResource {
                 targetDraftLanguageFolder : targetFinalLanguageFolder;
 
             if (targetFolder == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.NOT_FOUND,
                     targetIsDraft ?
                         "The target Drafts language folder was not found." :
@@ -869,14 +921,14 @@ public class DocumentUploadResource {
             FileEntry fileEntry =
                 _dlAppService.getFileEntry(fileEntryId);
             boolean belongsToCirculars = containsFileEntry(
-                globalGroupId,
-                circularsFolder.getFolderId(),
+                sourceRepositoryId,
+                sourceCircularsFolder.getFolderId(),
                 fileEntryId
             );
             boolean belongsToCircular = circularNo.equals(
                 getDescriptionValue(
                     fileEntry.getDescription(),
-                    "Circular Number"
+                    getRecordNumberField(contentType)
                 )
             ) && language.equals(
                 getDescriptionValue(
@@ -885,12 +937,12 @@ public class DocumentUploadResource {
                 )
             );
 
-            if (fileEntry.getRepositoryId() != globalGroupId ||
+            if (fileEntry.getRepositoryId() != sourceRepositoryId ||
                 !belongsToCirculars || !belongsToCircular) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.FORBIDDEN,
-                    "The file does not belong to this circular and language."
+                    "The file does not belong to this record and language."
                 );
             }
 
@@ -898,7 +950,7 @@ public class DocumentUploadResource {
                 ServiceContext serviceContext =
                     new ServiceContext();
 
-                serviceContext.setScopeGroupId(globalGroupId);
+                serviceContext.setScopeGroupId(targetRepositoryId);
                 serviceContext.setCompanyId(
                     PortalUtil.getCompanyId(request)
                 );
@@ -909,6 +961,34 @@ public class DocumentUploadResource {
                     targetFolder.getFolderId(),
                     serviceContext
                 );
+
+                if (fileEntry.getRepositoryId() != targetRepositoryId) {
+                    throw new IllegalStateException(
+                        "The document was not moved to the target Asset Library."
+                    );
+                }
+
+                if (!sourceDepartment.equals(targetDepartment)) {
+                    fileEntry = _dlAppService.updateFileEntry(
+                        fileEntryId,
+                        fileEntry.getFileName(),
+                        fileEntry.getMimeType(),
+                        fileEntry.getTitle(),
+                        StringPool.BLANK,
+                        replaceDescriptionValue(
+                            fileEntry.getDescription(),
+                            "Department",
+                            targetDepartment
+                        ),
+                        "Updated document department",
+                        DLVersionNumberIncrease.NONE,
+                        (byte[])null,
+                        null,
+                        null,
+                        null,
+                        serviceContext
+                    );
+                }
             }
 
             JSONObject json =
@@ -918,8 +998,7 @@ public class DocumentUploadResource {
             json.put("fileEntryId", fileEntry.getFileEntryId());
             json.put(
                 "filePath",
-                CIRCULARS_FOLDER + "/" +
-                    targetDepartment + "/" + targetYear + "/" +
+                documentRootFolder + "/" + targetYear + "/" +
                     (targetIsDraft ? "Drafts/" : "") +
                     language + "/" + fileEntry.getFileName()
             );
@@ -927,11 +1006,11 @@ public class DocumentUploadResource {
             return Response.ok(json.toString()).build();
         }
         catch (Exception exception) {
-            _log.error("Unable to move circular document.", exception);
+            _log.error("Unable to move document.", exception);
 
-            return error(
+            return recordError(contentType,
                 Response.Status.INTERNAL_SERVER_ERROR,
-                "Unable to move circular document."
+                "Unable to move document."
             );
         }
     }
@@ -940,6 +1019,7 @@ public class DocumentUploadResource {
     @Path("/update-file-title")
     @Produces(MediaType.APPLICATION_JSON)
     public Response updateCircularFileTitle(
+        @PathParam("contentType") String contentType,
         @QueryParam("fileEntryId") long fileEntryId,
         @QueryParam("language") String language,
         @QueryParam("circularNo") String circularNo,
@@ -949,12 +1029,22 @@ public class DocumentUploadResource {
         @Context HttpServletRequest request) {
 
         try {
+            String documentRootFolder =
+                getDocumentRootFolder(contentType);
+
+            if (documentRootFolder == null) {
+                return recordError(contentType,
+                    Response.Status.BAD_REQUEST,
+                    "Unsupported document type."
+                );
+            }
+
             long userId = PortalUtil.getUserId(request);
 
             if (userId <= 0) {
-                return error(
+                return recordError(contentType,
                     Response.Status.UNAUTHORIZED,
-                    "Please sign in to update circular document titles."
+                    "Please sign in to update document titles."
                 );
             }
 
@@ -972,24 +1062,20 @@ public class DocumentUploadResource {
                 title.isEmpty() || title.length() > 255 ||
                 containsControlCharacters(title)) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
-                    "Invalid circular document title details."
+                    "Invalid document title details."
                 );
             }
 
-            long globalGroupId = getGlobalGroupId(request);
+            long globalGroupId =
+                getDepartmentAssetLibraryGroupId(request, department);
             Folder circularsFolder = findFolder(
                 globalGroupId,
                 DLFolderConstants.DEFAULT_PARENT_FOLDER_ID,
-                CIRCULARS_FOLDER
+                documentRootFolder
             );
-            Folder departmentFolder = circularsFolder == null ? null :
-                findFolder(
-                    globalGroupId,
-                    circularsFolder.getFolderId(),
-                    department
-                );
+            Folder departmentFolder = circularsFolder;
             Folder yearFolder = departmentFolder == null ? null :
                 findFolder(
                     globalGroupId,
@@ -998,9 +1084,9 @@ public class DocumentUploadResource {
                 );
 
             if (yearFolder == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.NOT_FOUND,
-                    "The circular department or financial-year folder was not found."
+                    "The department or financial-year folder was not found."
                 );
             }
 
@@ -1022,7 +1108,7 @@ public class DocumentUploadResource {
                     !circularNo.equals(
                         getDescriptionValue(
                             fileEntry.getDescription(),
-                            "Circular Number"
+                            getRecordNumberField(contentType)
                         )
                     ) ||
                     !language.equals(
@@ -1032,9 +1118,9 @@ public class DocumentUploadResource {
                         )
                     )) {
 
-                    return error(
+                    return recordError(contentType,
                         Response.Status.FORBIDDEN,
-                        "The file does not belong to this circular, department, and year."
+                        "The file does not belong to this record, department, and year."
                     );
                 }
 
@@ -1046,7 +1132,7 @@ public class DocumentUploadResource {
                         fileEntryId
                     )) {
 
-                    return error(
+                    return recordError(contentType,
                         Response.Status.CONFLICT,
                         "A document with this title already exists in this department for the selected financial year."
                     );
@@ -1071,7 +1157,7 @@ public class DocumentUploadResource {
                         title,
                         StringPool.BLANK,
                         fileEntry.getDescription(),
-                        "Updated circular document title",
+                        "Updated document title",
                         DLVersionNumberIncrease.NONE,
                         (byte[])null,
                         null,
@@ -1102,11 +1188,11 @@ public class DocumentUploadResource {
             }
         }
         catch (Exception exception) {
-            _log.error("Unable to update circular document title.", exception);
+            _log.error("Unable to update document title.", exception);
 
-            return error(
+            return recordError(contentType,
                 Response.Status.INTERNAL_SERVER_ERROR,
-                "Unable to update circular document title."
+                "Unable to update document title."
             );
         }
     }
@@ -1115,6 +1201,7 @@ public class DocumentUploadResource {
     @Path("/delete-draft-file")
     @Produces(MediaType.APPLICATION_JSON)
     public Response deleteDraftFile(
+        @PathParam("contentType") String contentType,
         @QueryParam("fileEntryId") long fileEntryId,
         @QueryParam("language") String language,
         @QueryParam("circularNo") String circularNo,
@@ -1123,10 +1210,20 @@ public class DocumentUploadResource {
         @Context HttpServletRequest request) {
 
         try {
+            String documentRootFolder =
+                getDocumentRootFolder(contentType);
+
+            if (documentRootFolder == null) {
+                return recordError(contentType,
+                    Response.Status.BAD_REQUEST,
+                    "Unsupported document type."
+                );
+            }
+
             long userId = PortalUtil.getUserId(request);
 
             if (userId <= 0) {
-                return error(
+                return recordError(contentType,
                     Response.Status.UNAUTHORIZED,
                     "Please sign in to remove draft files."
                 );
@@ -1143,24 +1240,20 @@ public class DocumentUploadResource {
                 !isValidDepartment(department) ||
                 year == null || !YEAR_PATTERN.matcher(year).matches()) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Invalid draft file details."
                 );
             }
 
-            long globalGroupId = getGlobalGroupId(request);
+            long globalGroupId =
+                getDepartmentAssetLibraryGroupId(request, department);
             Folder circularsFolder = findFolder(
                 globalGroupId,
                 DLFolderConstants.DEFAULT_PARENT_FOLDER_ID,
-                CIRCULARS_FOLDER
+                documentRootFolder
             );
-            Folder departmentFolder = circularsFolder == null ? null :
-                findFolder(
-                    globalGroupId,
-                    circularsFolder.getFolderId(),
-                    department
-                );
+            Folder departmentFolder = circularsFolder;
             Folder yearFolder = departmentFolder == null ? null :
                 findFolder(
                     globalGroupId,
@@ -1181,7 +1274,7 @@ public class DocumentUploadResource {
                 );
 
             if (languageFolder == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.NOT_FOUND,
                     "Draft language folder not found."
                 );
@@ -1195,13 +1288,13 @@ public class DocumentUploadResource {
                 !circularNo.equals(
                     getDescriptionValue(
                         fileEntry.getDescription(),
-                        "Circular Number"
+                        getRecordNumberField(contentType)
                     )
                 )) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.FORBIDDEN,
-                    "Only this circular's files in its Drafts folder can be removed."
+                    "Only this record's files in its Drafts folder can be removed."
                 );
             }
 
@@ -1217,7 +1310,7 @@ public class DocumentUploadResource {
         catch (Exception exception) {
             _log.error("Unable to remove replaced draft document.", exception);
 
-            return error(
+            return recordError(contentType,
                 Response.Status.INTERNAL_SERVER_ERROR,
                 "Unable to remove replaced draft document."
             );
@@ -1228,6 +1321,7 @@ public class DocumentUploadResource {
     @Path("/delete-file")
     @Produces(MediaType.APPLICATION_JSON)
     public Response deleteCircularFile(
+        @PathParam("contentType") String contentType,
         @QueryParam("fileEntryId") long fileEntryId,
         @QueryParam("circularNo") String circularNo,
         @QueryParam("department") String department,
@@ -1238,12 +1332,22 @@ public class DocumentUploadResource {
         @Context HttpServletRequest request) {
 
         try {
+            String documentRootFolder =
+                getDocumentRootFolder(contentType);
+
+            if (documentRootFolder == null) {
+                return recordError(contentType,
+                    Response.Status.BAD_REQUEST,
+                    "Unsupported document type."
+                );
+            }
+
             long userId = PortalUtil.getUserId(request);
 
             if (userId <= 0) {
-                return error(
+                return recordError(contentType,
                     Response.Status.UNAUTHORIZED,
-                    "Please sign in to remove circular files."
+                    "Please sign in to remove document files."
                 );
             }
 
@@ -1259,24 +1363,20 @@ public class DocumentUploadResource {
                 !isValidDepartment(department) ||
                 !YEAR_PATTERN.matcher(year).matches()) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
-                    "Invalid circular file details."
+                    "Invalid document file details."
                 );
             }
 
-            long globalGroupId = getGlobalGroupId(request);
+            long globalGroupId =
+                getDepartmentAssetLibraryGroupId(request, department);
             Folder circularsFolder = findFolder(
                 globalGroupId,
                 DLFolderConstants.DEFAULT_PARENT_FOLDER_ID,
-                CIRCULARS_FOLDER
+                documentRootFolder
             );
-            Folder departmentFolder = circularsFolder == null ? null :
-                findFolder(
-                    globalGroupId,
-                    circularsFolder.getFolderId(),
-                    department
-                );
+            Folder departmentFolder = circularsFolder;
             Folder yearFolder = departmentFolder == null ? null :
                 findFolder(
                     globalGroupId,
@@ -1285,9 +1385,9 @@ public class DocumentUploadResource {
                 );
 
             if (yearFolder == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.NOT_FOUND,
-                    "Circular financial-year folder not found."
+                    "Financial-year folder not found."
                 );
             }
 
@@ -1296,7 +1396,7 @@ public class DocumentUploadResource {
             boolean belongsToCircular = circularNo.equals(
                 getDescriptionValue(
                     fileEntry.getDescription(),
-                    "Circular Number"
+                    getRecordNumberField(contentType)
                 )
             );
             boolean allowedFolder = false;
@@ -1310,7 +1410,10 @@ public class DocumentUploadResource {
 
                 allowedFolder =
                     annexureFolder != null &&
-                    ANNEXURE_FOLDER_PATTERN.matcher(folderName).matches() &&
+                    (ANNEXURE_FOLDER_NAME.equals(folderName) ||
+                        LEGACY_ANNEXURE_FOLDER_PATTERN.matcher(
+                            folderName
+                        ).matches()) &&
                     fileEntry.getFolderId() ==
                         annexureFolder.getFolderId() &&
                     folderName.equals(
@@ -1366,9 +1469,9 @@ public class DocumentUploadResource {
                 ) ||
                 !belongsToCircular || !allowedFolder) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.FORBIDDEN,
-                    "The file does not belong to this circular and file type."
+                    "The file does not belong to this record and file type."
                 );
             }
 
@@ -1382,11 +1485,11 @@ public class DocumentUploadResource {
             return Response.ok(json.toString()).build();
         }
         catch (Exception exception) {
-            _log.error("Unable to remove circular file.", exception);
+            _log.error("Unable to remove document file.", exception);
 
-            return error(
+            return recordError(contentType,
                 Response.Status.INTERNAL_SERVER_ERROR,
-                "Unable to remove circular file."
+                "Unable to remove document file."
             );
         }
     }
@@ -1399,21 +1502,32 @@ public class DocumentUploadResource {
     @Path("/download")
     @Produces("application/pdf")
     public Response downloadWatermarkedCircular(
+        @PathParam("contentType") String contentType,
         @QueryParam("fileEntryId") long fileEntryId,
         @Context HttpServletRequest request) {
 
         try {
+            String documentRootFolder =
+                getDocumentRootFolder(contentType);
+
+            if (documentRootFolder == null) {
+                return recordError(contentType,
+                    Response.Status.BAD_REQUEST,
+                    "Unsupported document type."
+                );
+            }
+
             long userId = PortalUtil.getUserId(request);
 
             if (userId <= 0) {
-                return error(
+                return recordError(contentType,
                     Response.Status.UNAUTHORIZED,
-                    "Please sign in to download this circular."
+                    "Please sign in to download this document."
                 );
             }
 
             if (fileEntryId <= 0) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "A valid document ID is required."
                 );
@@ -1422,10 +1536,42 @@ public class DocumentUploadResource {
             FileEntry fileEntry =
                 _dlAppService.getFileEntry(fileEntryId);
 
+            long globalGroupId =
+                getDepartmentAssetLibraryGroupId(
+                    request,
+                    normalizeDepartment(
+                        getDescriptionValue(
+                            fileEntry.getDescription(), "Department"
+                        )
+                    )
+                );
+            Folder rootFolder = findFolder(
+                globalGroupId,
+                DLFolderConstants.DEFAULT_PARENT_FOLDER_ID,
+                documentRootFolder
+            );
+
+            if (rootFolder == null ||
+                fileEntry.getRepositoryId() != globalGroupId ||
+                !containsFileEntry(
+                    globalGroupId,
+                    rootFolder.getFolderId(),
+                    fileEntryId
+                )) {
+
+                return recordError(contentType,
+                    Response.Status.FORBIDDEN,
+                    "The document does not belong to this " +
+                        getRecordTypeName(contentType).toLowerCase(
+                            Locale.ROOT
+                        ) + " library."
+                );
+            }
+
             if (!"pdf".equals(getExtension(fileEntry.getFileName()))) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
-                    "Only PDF circulars can be downloaded from this endpoint."
+                    "Only PDF documents can be downloaded from this endpoint."
                 );
             }
 
@@ -1433,7 +1579,7 @@ public class DocumentUploadResource {
             String screenName = user.getScreenName();
 
             if (screenName == null || screenName.trim().isEmpty()) {
-                return error(
+                return recordError(contentType,
                     Response.Status.INTERNAL_SERVER_ERROR,
                     "Unable to identify the signed-in user for the watermark."
                 );
@@ -1473,11 +1619,11 @@ public class DocumentUploadResource {
         }
         catch (Exception exception) {
             _log.error(
-                "Unable to create a watermarked circular download.",
+                "Unable to create a watermarked document download.",
                 exception
             );
 
-            return error(
+            return recordError(contentType,
                 Response.Status.INTERNAL_SERVER_ERROR,
                 "Unable to prepare the watermarked PDF. Please contact an administrator."
             );
@@ -1586,6 +1732,8 @@ public class DocumentUploadResource {
     @Produces(MediaType.APPLICATION_JSON)
     public Response uploadCircularFile(
 
+        @PathParam("contentType") String contentType,
+
         @QueryParam("department") String department,
 
         @QueryParam("year") String year,
@@ -1633,11 +1781,20 @@ public class DocumentUploadResource {
         InputStream inputStream) {
 
         try {
+            String documentRootFolder =
+                getDocumentRootFolder(contentType);
+
+            if (documentRootFolder == null) {
+                return recordError(contentType,
+                    Response.Status.BAD_REQUEST,
+                    "Unsupported document type."
+                );
+            }
 
             long userId = PortalUtil.getUserId(request);
 
             if (userId <= 0) {
-                return error(
+                return recordError(contentType,
                     Response.Status.UNAUTHORIZED,
                     "Please sign in to upload."
                 );
@@ -1648,7 +1805,7 @@ public class DocumentUploadResource {
             department = normalizeDepartment(department);
 
             if (!isValidDepartment(department)) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Invalid department."
                 );
@@ -1661,7 +1818,7 @@ public class DocumentUploadResource {
             if (!"English".equals(language) &&
                 !"Hindi".equals(language)) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Language must be English or Hindi."
                 );
@@ -1670,7 +1827,7 @@ public class DocumentUploadResource {
             // Reference number validation
 
             if (departmentReferenceNumber == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Department reference number is required."
                 );
@@ -1683,7 +1840,7 @@ public class DocumentUploadResource {
                 departmentReferenceNumber
             ).matches()) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Invalid department reference number."
                 );
@@ -1692,7 +1849,7 @@ public class DocumentUploadResource {
             // Date validation
 
             if (documentDate == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Document date is required."
                 );
@@ -1705,7 +1862,7 @@ public class DocumentUploadResource {
             }
             catch (DateTimeParseException exception) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Invalid document date."
                 );
@@ -1717,9 +1874,9 @@ public class DocumentUploadResource {
                 circularNo.trim().isEmpty() ||
                 circularNo.length() > 50) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
-                    "Invalid circular number."
+                    "Invalid record number."
                 );
             }
 
@@ -1728,7 +1885,7 @@ public class DocumentUploadResource {
             // Year validation
 
             if (year == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Year is required."
                 );
@@ -1737,7 +1894,7 @@ public class DocumentUploadResource {
             year = year.trim();
 
             if (!YEAR_PATTERN.matcher(year).matches()) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Invalid financial year."
                 );
@@ -1757,7 +1914,7 @@ public class DocumentUploadResource {
             if (fileName == null ||
                 fileName.trim().isEmpty()) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "File name is required."
                 );
@@ -1770,7 +1927,7 @@ public class DocumentUploadResource {
                 fileName.contains("\\") ||
                 containsControlCharacters(fileName)) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Invalid file name."
                 );
@@ -1779,7 +1936,7 @@ public class DocumentUploadResource {
             if (documentTitle == null ||
                 documentTitle.trim().isEmpty()) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Document title is required."
                 );
@@ -1790,7 +1947,7 @@ public class DocumentUploadResource {
             if (documentTitle.length() > 255 ||
                 containsControlCharacters(documentTitle)) {
 
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Invalid document title."
                 );
@@ -1801,14 +1958,14 @@ public class DocumentUploadResource {
             String extension = getExtension(fileName);
 
             if (!ALLOWED_EXTENSIONS.contains(extension)) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Unsupported file format."
                 );
             }
 
             if (inputStream == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "File content is missing."
                 );
@@ -1821,51 +1978,39 @@ public class DocumentUploadResource {
             );
 
             if (fileBytes.length == 0) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Please select a file."
                 );
             }
 
             if (fileBytes.length > MAX_FILE_SIZE) {
-                return error(
+                return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Maximum file size is 10 MB."
                 );
             }
 
-            // Global group
+            // Department Asset Library
 
-            long globalGroupId = getGlobalGroupId(request);
+            long globalGroupId =
+                getDepartmentAssetLibraryGroupId(request, department);
 
             Folder circularsFolder = findFolder(
                 globalGroupId,
                 DLFolderConstants.DEFAULT_PARENT_FOLDER_ID,
-                CIRCULARS_FOLDER
+                documentRootFolder
             );
 
             if (circularsFolder == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.NOT_FOUND,
-                    "Circulars folder not found."
+                    "The department Asset Library or " +
+                        documentRootFolder + " folder was not found."
                 );
             }
 
-            // Department folder
-
-            Folder departmentFolder = findFolder(
-                globalGroupId,
-                circularsFolder.getFolderId(),
-                department
-            );
-
-            if (departmentFolder == null) {
-                return error(
-                    Response.Status.NOT_FOUND,
-                    "The department folder does not exist in Documents and Media. " +
-                        "Please create it under Circulars before uploading."
-                );
-            }
+            Folder departmentFolder = circularsFolder;
 
             // Year folder
 
@@ -1876,7 +2021,7 @@ public class DocumentUploadResource {
             );
 
             if (yearFolder == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.NOT_FOUND,
                     "Financial year folder not found: " + year
                 );
@@ -1898,7 +2043,7 @@ public class DocumentUploadResource {
                 );
 
                 if (draftsFolder == null) {
-                    return error(
+                    return recordError(contentType,
                         Response.Status.NOT_FOUND,
                         "Drafts folder not found for " + year + "."
                     );
@@ -1912,7 +2057,7 @@ public class DocumentUploadResource {
             }
 
             if (languageFolder == null) {
-                return error(
+                return recordError(contentType,
                     Response.Status.NOT_FOUND,
                     language + " folder not found."
                 );
@@ -1925,42 +2070,46 @@ public class DocumentUploadResource {
                 if (!isValidDepartment(sourceDepartment) ||
                     !YEAR_PATTERN.matcher(sourceYear).matches()) {
 
-                    return error(
+                    return recordError(contentType,
                         Response.Status.BAD_REQUEST,
                         "A valid source department and financial year are required for replacement."
                     );
                 }
 
-                Folder sourceDepartmentFolder = findFolder(
-                    globalGroupId,
-                    circularsFolder.getFolderId(),
-                    sourceDepartment
+                long sourceRepositoryId =
+                    getDepartmentAssetLibraryGroupId(
+                        request, sourceDepartment);
+                Folder sourceCircularsFolder = findFolder(
+                    sourceRepositoryId,
+                    DLFolderConstants.DEFAULT_PARENT_FOLDER_ID,
+                    documentRootFolder
                 );
+                Folder sourceDepartmentFolder = sourceCircularsFolder;
                 Folder sourceYearFolder =
                     sourceDepartmentFolder == null ? null :
                         findFolder(
-                            globalGroupId,
+                            sourceRepositoryId,
                             sourceDepartmentFolder.getFolderId(),
                             sourceYear
                         );
                 Folder sourceLanguageFolder =
                     sourceYearFolder == null ? null :
                         findFolder(
-                            globalGroupId,
+                            sourceRepositoryId,
                             sourceYearFolder.getFolderId(),
                             language
                         );
                 Folder sourceDraftsFolder =
                     sourceYearFolder == null ? null :
                         findFolder(
-                            globalGroupId,
+                            sourceRepositoryId,
                             sourceYearFolder.getFolderId(),
                             "Drafts"
                         );
                 Folder sourceDraftLanguageFolder =
                     sourceDraftsFolder == null ? null :
                         findFolder(
-                            globalGroupId,
+                            sourceRepositoryId,
                             sourceDraftsFolder.getFolderId(),
                             language
                         );
@@ -1972,17 +2121,18 @@ public class DocumentUploadResource {
                         replacedFile.getFolderId() ==
                             sourceDraftLanguageFolder.getFolderId());
 
-                if (replacedFile.getRepositoryId() != globalGroupId ||
+                if (replacedFile.getRepositoryId() !=
+                        sourceRepositoryId ||
                     !inSourceFolder ||
                     !containsFileEntry(
-                        globalGroupId,
-                        circularsFolder.getFolderId(),
+                        sourceRepositoryId,
+                        sourceCircularsFolder.getFolderId(),
                         replaceFileEntryId
                     ) ||
                     !circularNo.equals(
                         getDescriptionValue(
                             replacedFile.getDescription(),
-                            "Circular Number"
+                            getRecordNumberField(contentType)
                         )
                     ) ||
                     !language.equals(
@@ -1992,9 +2142,9 @@ public class DocumentUploadResource {
                         )
                     )) {
 
-                    return error(
+                    return recordError(contentType,
                         Response.Status.BAD_REQUEST,
-                        "The replacement file does not belong to this circular and language."
+                        "The replacement file does not belong to this record and language."
                     );
                 }
             }
@@ -2030,12 +2180,13 @@ public class DocumentUploadResource {
             // Save additional circular information in description
 
             String description =
-                "Circular document" +
+                getRecordTypeName(contentType) + " document" +
                 " | Department: " + department +
                 " | Department Reference Number: " +
                     departmentReferenceNumber +
-                " | Circular Number: " + circularNo +
-                " | Circular Status: " +
+                " | " + getRecordNumberField(contentType) +
+                    ": " + circularNo +
+                " | " + getRecordTypeName(contentType) + " Status: " +
                     (isDraft ? "Draft" : "Submitted") +
                 " | Document Date: " + documentDate +
                 " | Language: " + language +
@@ -2055,7 +2206,7 @@ public class DocumentUploadResource {
                         documentTitle,
                         replaceFileEntryId)) {
 
-                    return error(
+                    return recordError(contentType,
                         Response.Status.CONFLICT,
                         "A document with this title already exists in this " +
                             "department for the current financial year."
@@ -2065,12 +2216,13 @@ public class DocumentUploadResource {
                 if (hasDuplicateDepartmentReferenceNumber(
                         globalGroupId,
                         departmentFolder.getFolderId(),
+                        contentType,
                         departmentReferenceNumber,
                         circularNo,
                         language,
                         replaceFileEntryId)) {
 
-                    return error(
+                    return recordError(contentType,
                         Response.Status.CONFLICT,
                         "Department reference number is already in use."
                     );
@@ -2109,7 +2261,7 @@ public class DocumentUploadResource {
                             documentTitle,
                             StringPool.BLANK,
                             description,
-                            "Updated circular document",
+                            "Updated document",
                             DLVersionNumberIncrease.MAJOR,
                             tempFile,
                             null,
@@ -2172,8 +2324,7 @@ public class DocumentUploadResource {
             // File path
 
             String filePath =
-                CIRCULARS_FOLDER + "/" +
-                department + "/" +
+                documentRootFolder + "/" +
                 yearFolder.getName() + "/" +
                 (isDraft ? "Drafts/" : "") +
                 language + "/" +
@@ -2188,7 +2339,10 @@ public class DocumentUploadResource {
 
             json.put(
                 "message",
-                language + " document uploaded successfully."
+                language + " " +
+                    getRecordTypeName(contentType).toLowerCase(
+                        Locale.ROOT
+                    ) + " document uploaded successfully."
             );
 
             json.put(
@@ -2240,11 +2394,11 @@ public class DocumentUploadResource {
         catch (Exception exception) {
 
             _log.error(
-                "Circular document upload failed.",
+                "Document upload failed.",
                 exception
             );
 
-            return error(
+            return recordError(contentType,
                 Response.Status.INTERNAL_SERVER_ERROR,
                 "Document upload failed. Please contact administrator."
             );
@@ -2329,18 +2483,65 @@ public class DocumentUploadResource {
         return false;
     }
 
-    /*
-     * Get global group ID.
-     */
-    private long getGlobalGroupId(
-        HttpServletRequest request) throws PortalException {
+    private long getDepartmentAssetLibraryGroupId(
+        HttpServletRequest request,
+        String department) {
+
+        if (!isValidDepartment(department)) {
+            return 0;
+        }
 
         long companyId = PortalUtil.getCompanyId(request);
+        String normalizedDepartment =
+            normalizeForUniqueness(department);
+        Group departmentAssetLibrary = null;
 
-        Group globalGroup =
-            _groupLocalService.getCompanyGroup(companyId);
+        for (Group group : _groupLocalService.getGroups(
+                0, Integer.MAX_VALUE)) {
 
-        return globalGroup.getGroupId();
+            if (group.getCompanyId() != companyId || !group.isDepot() ||
+                !normalizedDepartment.equals(
+                    normalizeForUniqueness(
+                        group.getName(PortalUtil.getLocale(request))
+                    )
+                )) {
+
+                continue;
+            }
+
+            if (departmentAssetLibrary != null) {
+                throw new IllegalStateException(
+                    "Multiple Asset Libraries match department: " +
+                        department
+                );
+            }
+
+            departmentAssetLibrary = group;
+        }
+
+        return departmentAssetLibrary == null ?
+            0 : departmentAssetLibrary.getGroupId();
+    }
+
+    private String getDocumentRootFolder(String contentType) {
+        if ("circular".equalsIgnoreCase(contentType)) {
+            return CIRCULARS_FOLDER;
+        }
+
+        if ("policy".equalsIgnoreCase(contentType)) {
+            return POLICIES_FOLDER;
+        }
+
+        return null;
+    }
+
+    private String getRecordTypeName(String contentType) {
+        return "policy".equalsIgnoreCase(contentType) ?
+            "Policy" : "Circular";
+    }
+
+    private String getRecordNumberField(String contentType) {
+        return getRecordTypeName(contentType) + " Number";
     }
 
     /*
@@ -2431,6 +2632,7 @@ public class DocumentUploadResource {
     private boolean hasDuplicateDepartmentReferenceNumber(
         long repositoryId,
         long departmentFolderId,
+        String contentType,
         String departmentReferenceNumber,
         String circularNo,
         String language,
@@ -2443,6 +2645,7 @@ public class DocumentUploadResource {
         return hasConflictingDepartmentReferenceNumber(
                 repositoryId,
                 departmentFolderId,
+                contentType,
                 departmentReferenceNumber,
                 circularNo,
                 language,
@@ -2454,6 +2657,7 @@ public class DocumentUploadResource {
     private boolean hasConflictingDepartmentReferenceNumber(
         long repositoryId,
         long folderId,
+        String contentType,
         String departmentReferenceNumber,
         String circularNo,
         String language,
@@ -2488,7 +2692,7 @@ public class DocumentUploadResource {
             String existingCircularNo =
                 getDescriptionValue(
                     description,
-                    "Circular Number"
+                    getRecordNumberField(contentType)
                 );
 
             String existingLanguage =
@@ -2518,6 +2722,7 @@ public class DocumentUploadResource {
             if (hasConflictingDepartmentReferenceNumber(
                     repositoryId,
                     folder.getFolderId(),
+                    contentType,
                     departmentReferenceNumber,
                     circularNo,
                     language,
@@ -2559,6 +2764,31 @@ public class DocumentUploadResource {
         }
 
         return description.substring(start, end).trim();
+    }
+
+    private String replaceDescriptionValue(
+        String description,
+        String fieldName,
+        String value) {
+
+        String marker = " | " + fieldName + ": ";
+        int start = description.indexOf(marker);
+
+        if (start < 0) {
+            throw new IllegalStateException(
+                "The document description does not contain " + fieldName + "."
+            );
+        }
+
+        int valueStart = start + marker.length();
+        int end = description.indexOf(" | ", valueStart);
+
+        if (end < 0) {
+            end = description.length();
+        }
+
+        return description.substring(0, valueStart) + value +
+            description.substring(end);
     }
 
     /*
@@ -2622,6 +2852,10 @@ public class DocumentUploadResource {
         long parentFolderId,
         String folderName) throws PortalException {
 
+        if (repositoryId <= 0) {
+            return null;
+        }
+
         List<Folder> folders = _dlAppService.getFolders(
             repositoryId,
             parentFolderId
@@ -2637,47 +2871,50 @@ public class DocumentUploadResource {
         return null;
     }
 
+    private Folder findFolderById(
+        long repositoryId,
+        long parentFolderId,
+        long folderId) throws PortalException {
+
+        if (repositoryId <= 0) {
+            return null;
+        }
+
+        for (Folder folder :
+                _dlAppService.getFolders(repositoryId, parentFolderId)) {
+
+            if (folder.getFolderId() == folderId) {
+                return folder;
+            }
+        }
+
+        return null;
+    }
+
     private List<Folder> getAnnexureFolders(
         long repositoryId,
         long yearFolderId) throws PortalException {
 
         List<Folder> annexureFolders = new ArrayList<>();
-
-        for (Folder folder :
-                _dlAppService.getFolders(repositoryId, yearFolderId)) {
-
-            if (ANNEXURE_FOLDER_PATTERN.matcher(
-                    folder.getName()
-                ).matches()) {
-
-                annexureFolders.add(folder);
-            }
-        }
-
-        annexureFolders.sort(
-            Comparator.comparingInt(
-                (Folder folder) -> {
-                    java.util.regex.Matcher matcher =
-                        ANNEXURE_FOLDER_PATTERN.matcher(
-                            folder.getName()
-                        );
-
-                    if (!matcher.matches()) {
-                        return Integer.MAX_VALUE;
-                    }
-
-                    return Integer.parseInt(matcher.group(1));
-                }
-            )
+        Folder annexureFolder = findFolder(
+            repositoryId,
+            yearFolderId,
+            ANNEXURE_FOLDER_NAME
         );
+
+        if (annexureFolder != null) {
+            annexureFolders.add(annexureFolder);
+        }
 
         return annexureFolders;
     }
 
-    private boolean hasCircularAnnexure(
+    private boolean hasCircularAnnexureFileName(
         long repositoryId,
         long folderId,
+        String contentType,
         String circularNo,
+        String fileName,
         long excludedFileEntryId) throws PortalException {
 
         for (FileEntry fileEntry :
@@ -2687,10 +2924,11 @@ public class DocumentUploadResource {
                 continue;
             }
 
-            if (circularNo.equals(
+            if (fileName.equals(fileEntry.getFileName()) &&
+                circularNo.equals(
                     getDescriptionValue(
                         fileEntry.getDescription(),
-                        "Circular Number"
+                        getRecordNumberField(contentType)
                     )
                 )) {
 
@@ -2744,6 +2982,22 @@ public class DocumentUploadResource {
     /*
      * JSON error response.
      */
+    private Response recordError(
+        String contentType,
+        Response.Status status,
+        String message) {
+
+        String recordType =
+            getDocumentRootFolder(contentType) == null ?
+                "Document request" :
+                getRecordTypeName(contentType);
+
+        return error(
+            status,
+            recordType + ": " + message
+        );
+    }
+
     private Response error(
         Response.Status status,
         String message) {
