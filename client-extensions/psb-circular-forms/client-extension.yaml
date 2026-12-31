@@ -1,0 +1,19 @@
+assemble:
+  - from: circular-upload/assets
+    into: static/circular-upload
+  - from: circular-listing/assets
+    into: static/circular-listing
+
+psb-circular-forms:
+  name: PSB Circular Forms
+  type: customElement
+  htmlElementName: psb-circular-forms
+  friendlyURLMapping: psb-circular-forms
+  instanceable: false
+  portletCategoryName: category.client-extensions
+  cssURLs:
+    - circular-upload/style.css
+    - circular-listing/style.css
+  urls:
+    - circular-listing/index.js
+  useESM: true

@@ -1,0 +1,19 @@
+assemble:
+  - from: manual-sop-upload/assets
+    into: static/manual-sop-upload
+  - from: manual-sop-listing/assets
+    into: static/manual-sop-listing
+
+psb-manual-sop-forms:
+  name: PSB Manual SOP Forms
+  type: customElement
+  htmlElementName: psb-manual-sop-forms
+  friendlyURLMapping: psb-manual-sop-forms
+  instanceable: false
+  portletCategoryName: category.client-extensions
+  cssURLs:
+    - manual-sop-upload/style.css
+    - manual-sop-listing/style.css
+  urls:
+    - manual-sop-listing/index.js
+  useESM: true

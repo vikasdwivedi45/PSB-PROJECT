@@ -1,0 +1,19 @@
+assemble:
+  - from: policy-upload/assets
+    into: static/policy-upload
+  - from: policy-listing/assets
+    into: static/policy-listing
+
+psb-policy-forms:
+  name: PSB Policy Forms
+  type: customElement
+  htmlElementName: psb-policy-forms
+  friendlyURLMapping: psb-policy-forms
+  instanceable: false
+  portletCategoryName: category.client-extensions
+  cssURLs:
+    - policy-upload/style.css
+    - policy-listing/style.css
+  urls:
+    - policy-listing/index.js
+  useESM: true

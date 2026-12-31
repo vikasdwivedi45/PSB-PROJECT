@@ -32,17 +32,25 @@ import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.apache.pdfbox.util.Matrix;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 
+import java.net.URI;
 import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 
 import java.nio.charset.StandardCharsets;
 
 import java.text.Normalizer;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -52,18 +60,28 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
 import java.util.regex.Pattern;
+
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 import jakarta.servlet.http.HttpServletRequest;
 
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HeaderParam;
+import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
@@ -71,6 +89,7 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
@@ -91,10 +110,29 @@ public class DocumentUploadResource {
     private static final long MAX_FILE_SIZE =
         10L * 1024L * 1024L;
 
+    private static final int MAX_OBJECT_REQUEST_SIZE =
+        5 * 1024 * 1024;
+    private static final int MAX_OBJECT_RESPONSE_SIZE =
+        10 * 1024 * 1024;
+    private static final int MAX_DOCUMENT_METADATA_RESPONSE_SIZE =
+        256 * 1024;
+    private static final int MAX_DOCUMENT_METADATA_BATCH_SIZE = 50;
+    private static final int MAX_ZIP_ENTRIES = 10000;
+    private static final long MAX_UNCOMPRESSED_OFFICE_SIZE =
+        100L * 1024L * 1024L;
+    private static final HttpClient _OBJECT_HTTP_CLIENT =
+        HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .build();
+
     private static final Object _UPLOAD_LOCK = new Object();
+    private final ConcurrentMap<String, Long>
+        _departmentAssetLibraryGroupIds = new ConcurrentHashMap<>();
 
     private static final String CIRCULARS_FOLDER = "Circulars";
     private static final String POLICIES_FOLDER = "Policies";
+    private static final String MANUAL_SOP_FOLDER = "Manual Sop";
 
     private static final Set<String> ALLOWED_EXTENSIONS =
         new HashSet<>(
@@ -123,6 +161,606 @@ public class DocumentUploadResource {
 
     @Reference
     private UserLocalService _userLocalService;
+
+    @GET
+    @Path("/objects/{objectType}")
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response getObjectEntries(
+        @PathParam("contentType") String contentType,
+        @PathParam("objectType") String objectType,
+        @Context HttpServletRequest request,
+        @Context UriInfo uriInfo) {
+
+        return proxyObjectRequest(
+            contentType, objectType, "GET", null, null, request, uriInfo
+        );
+    }
+
+    @POST
+    @Path("/objects/{objectType}")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response createObjectEntry(
+        @PathParam("contentType") String contentType,
+        @PathParam("objectType") String objectType,
+        @Context HttpServletRequest request,
+        @Context UriInfo uriInfo,
+        InputStream inputStream) {
+
+        return proxyObjectRequest(
+            contentType, objectType, "POST", null, inputStream,
+            request, uriInfo
+        );
+    }
+
+    @PUT
+    @Path("/objects/{objectType}/{entryId}")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response replaceObjectEntry(
+        @PathParam("contentType") String contentType,
+        @PathParam("objectType") String objectType,
+        @PathParam("entryId") String entryId,
+        @Context HttpServletRequest request,
+        @Context UriInfo uriInfo,
+        InputStream inputStream) {
+
+        return proxyObjectRequest(
+            contentType, objectType, "PUT", entryId, inputStream,
+            request, uriInfo
+        );
+    }
+
+    @PATCH
+    @Path("/objects/{objectType}/{entryId}")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response updateObjectEntry(
+        @PathParam("contentType") String contentType,
+        @PathParam("objectType") String objectType,
+        @PathParam("entryId") String entryId,
+        @Context HttpServletRequest request,
+        @Context UriInfo uriInfo,
+        InputStream inputStream) {
+
+        return proxyObjectRequest(
+            contentType, objectType, "PATCH", entryId, inputStream,
+            request, uriInfo
+        );
+    }
+
+    @GET
+    @Path("/objects/{objectType}/{entryId}")
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response getObjectEntry(
+        @PathParam("contentType") String contentType,
+        @PathParam("objectType") String objectType,
+        @PathParam("entryId") String entryId,
+        @Context HttpServletRequest request,
+        @Context UriInfo uriInfo) {
+
+        return proxyObjectRequest(
+            contentType, objectType, "GET", entryId, null, request, uriInfo
+        );
+    }
+
+    @GET
+    @Path("/documents/{fileEntryId}")
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response getHeadlessDocument(
+        @PathParam("contentType") String contentType,
+        @PathParam("fileEntryId") String fileEntryId,
+        @Context HttpServletRequest request,
+        @Context UriInfo uriInfo) {
+
+        return proxyObjectRequest(
+            contentType, "documents", "GET", fileEntryId, null,
+            request, uriInfo
+        );
+    }
+
+    @GET
+    @Path("/documents")
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response getHeadlessDocuments(
+        @PathParam("contentType") String contentType,
+        @QueryParam("fileEntryIds") List<String> fileEntryIds,
+        @Context HttpServletRequest request) {
+
+        if (getDocumentRootFolder(contentType) == null) {
+            return recordError(contentType,
+                Response.Status.BAD_REQUEST,
+                "Unsupported document type."
+            );
+        }
+
+        if (PortalUtil.getUserId(request) <= 0) {
+            return recordError(contentType,
+                Response.Status.UNAUTHORIZED,
+                "Please sign in to access these documents."
+            );
+        }
+
+        if (fileEntryIds == null || fileEntryIds.isEmpty() ||
+            fileEntryIds.size() > MAX_DOCUMENT_METADATA_BATCH_SIZE) {
+
+            return recordError(contentType,
+                Response.Status.BAD_REQUEST,
+                "Provide between 1 and " +
+                    MAX_DOCUMENT_METADATA_BATCH_SIZE +
+                    " document IDs."
+            );
+        }
+
+        Set<String> uniqueFileEntryIds =
+            new HashSet<>(fileEntryIds);
+
+        if (uniqueFileEntryIds.size() != fileEntryIds.size()) {
+            return recordError(contentType,
+                Response.Status.BAD_REQUEST,
+                "Document IDs must be unique."
+            );
+        }
+
+        for (String fileEntryId : uniqueFileEntryIds) {
+            if (fileEntryId == null ||
+                !fileEntryId.matches("\\d{1,19}")) {
+
+                return recordError(contentType,
+                    Response.Status.BAD_REQUEST,
+                    "A document ID is invalid."
+                );
+            }
+        }
+
+        try {
+            String portalURL = PortalUtil.getPortalURL(request);
+            URI portalURI = URI.create(portalURL);
+
+            if (!("http".equalsIgnoreCase(portalURI.getScheme()) ||
+                    "https".equalsIgnoreCase(portalURI.getScheme())) ||
+                portalURI.getHost() == null ||
+                portalURI.getUserInfo() != null) {
+
+                throw new IOException(
+                    "The configured portal URL is invalid."
+                );
+            }
+
+            String cookie = request.getHeader("Cookie");
+            String csrfToken = request.getHeader("X-CSRF-Token");
+            List<CompletableFuture<Map.Entry<String, String>>> requests =
+                new ArrayList<>();
+
+            for (String fileEntryId : uniqueFileEntryIds) {
+                URI documentURI = URI.create(
+                    portalURL.replaceAll("/+$", "") +
+                        "/o/headless-delivery/v1.0/documents/" +
+                        fileEntryId
+                );
+                HttpRequest.Builder requestBuilder =
+                    HttpRequest.newBuilder(documentURI)
+                        .timeout(Duration.ofSeconds(20))
+                        .header("Accept", MediaType.APPLICATION_JSON);
+
+                if (cookie != null && !cookie.isBlank()) {
+                    requestBuilder.header("Cookie", cookie);
+                }
+
+                if (csrfToken != null && !csrfToken.isBlank()) {
+                    requestBuilder.header("X-CSRF-Token", csrfToken);
+                }
+
+                CompletableFuture<Map.Entry<String, String>> metadata =
+                    _OBJECT_HTTP_CLIENT.sendAsync(
+                        requestBuilder.GET().build(),
+                        HttpResponse.BodyHandlers.ofInputStream()
+                    ).thenApply(
+                        upstreamResponse -> {
+                            try (InputStream responseStream =
+                                    upstreamResponse.body()) {
+
+                                if (upstreamResponse.statusCode() < 200 ||
+                                    upstreamResponse.statusCode() >= 300 ||
+                                    !upstreamResponse.headers()
+                                        .firstValue("Content-Type")
+                                        .orElse("")
+                                        .toLowerCase(Locale.ROOT)
+                                        .contains("json")) {
+
+                                    return Map.entry(fileEntryId, "");
+                                }
+
+                                byte[] responseBody =
+                                    responseStream.readNBytes(
+                                        MAX_DOCUMENT_METADATA_RESPONSE_SIZE +
+                                            1
+                                    );
+
+                                if (responseBody.length >
+                                    MAX_DOCUMENT_METADATA_RESPONSE_SIZE) {
+
+                                    return Map.entry(fileEntryId, "");
+                                }
+
+                                JSONObject document =
+                                    JSONFactoryUtil.createJSONObject(
+                                        new String(
+                                            responseBody,
+                                            StandardCharsets.UTF_8
+                                        )
+                                    );
+                                String contentURL =
+                                    document.getString("contentUrl");
+
+                                if (contentURL == null ||
+                                    contentURL.isBlank()) {
+
+                                    return Map.entry(fileEntryId, "");
+                                }
+
+                                return Map.entry(
+                                    fileEntryId, contentURL
+                                );
+                            }
+                            catch (Exception exception) {
+                                throw new java.util.concurrent
+                                    .CompletionException(exception);
+                            }
+                        }
+                    );
+
+                requests.add(metadata);
+            }
+
+            CompletableFuture.allOf(
+                requests.toArray(new CompletableFuture[0])
+            ).join();
+
+            JSONArray items = JSONFactoryUtil.createJSONArray();
+
+            for (CompletableFuture<Map.Entry<String, String>> future :
+                    requests) {
+
+                Map.Entry<String, String> metadata = future.join();
+
+                if (metadata.getValue().isBlank()) {
+                    continue;
+                }
+
+                JSONObject item = JSONFactoryUtil.createJSONObject();
+
+                item.put("fileEntryId", metadata.getKey());
+                item.put("contentUrl", metadata.getValue());
+                items.put(item);
+            }
+
+            JSONObject result = JSONFactoryUtil.createJSONObject();
+
+            result.put("items", items);
+
+            return Response.ok(result.toString())
+                .header("Cache-Control", "private, no-store")
+                .build();
+        }
+        catch (Exception exception) {
+            _log.error(
+                "Unable to resolve document metadata for the current user.",
+                exception
+            );
+
+            return recordError(contentType,
+                Response.Status.BAD_GATEWAY,
+                "Unable to resolve document metadata."
+            );
+        }
+    }
+
+    private Response proxyObjectRequest(
+        String contentType,
+        String objectType,
+        String method,
+        String entryId,
+        InputStream inputStream,
+        HttpServletRequest request,
+        UriInfo uriInfo) {
+
+        String objectPath = getHeadlessObjectPath(
+            contentType, objectType, method, entryId
+        );
+
+        if (objectPath == null) {
+            return recordError(contentType,
+                Response.Status.BAD_REQUEST,
+                "Unsupported Object API request."
+            );
+        }
+
+        if (PortalUtil.getUserId(request) <= 0) {
+            return recordError(contentType,
+                Response.Status.UNAUTHORIZED,
+                "Please sign in to access these records."
+            );
+        }
+
+        try {
+            String portalURL = PortalUtil.getPortalURL(request);
+            URI portalURI = URI.create(portalURL);
+
+            if (!("http".equalsIgnoreCase(portalURI.getScheme()) ||
+                    "https".equalsIgnoreCase(portalURI.getScheme())) ||
+                portalURI.getHost() == null ||
+                portalURI.getUserInfo() != null) {
+
+                throw new IOException(
+                    "The configured portal URL is invalid."
+                );
+            }
+
+            String query = encodeQuery(uriInfo);
+            URI upstreamURI = URI.create(
+                portalURL.replaceAll("/+$", "") + objectPath + query
+            );
+            HttpRequest.Builder requestBuilder =
+                HttpRequest.newBuilder(upstreamURI)
+                    .timeout(Duration.ofSeconds(20))
+                    .header("Accept", MediaType.APPLICATION_JSON);
+
+            String cookie = request.getHeader("Cookie");
+
+            if (cookie != null && !cookie.isBlank()) {
+                requestBuilder.header("Cookie", cookie);
+            }
+
+            String csrfToken = request.getHeader("X-CSRF-Token");
+
+            if (csrfToken != null && !csrfToken.isBlank()) {
+                requestBuilder.header("X-CSRF-Token", csrfToken);
+            }
+
+            HttpRequest.BodyPublisher bodyPublisher =
+                HttpRequest.BodyPublishers.noBody();
+
+            if (inputStream != null) {
+                byte[] requestBody = inputStream.readNBytes(
+                    MAX_OBJECT_REQUEST_SIZE + 1
+                );
+
+                if (requestBody.length > MAX_OBJECT_REQUEST_SIZE) {
+                    return recordError(contentType,
+                        Response.Status.REQUEST_ENTITY_TOO_LARGE,
+                        "Object request is too large."
+                    );
+                }
+
+                requestBuilder.header(
+                    "Content-Type", MediaType.APPLICATION_JSON
+                );
+                bodyPublisher =
+                    HttpRequest.BodyPublishers.ofByteArray(requestBody);
+            }
+
+            HttpRequest upstreamRequest = requestBuilder
+                .method(method, bodyPublisher)
+                .build();
+            HttpResponse<InputStream> upstreamResponse =
+                _OBJECT_HTTP_CLIENT.send(
+                    upstreamRequest,
+                    HttpResponse.BodyHandlers.ofInputStream()
+                );
+            int status = upstreamResponse.statusCode();
+            byte[] responseBody;
+
+            try (InputStream responseStream = upstreamResponse.body()) {
+                responseBody = responseStream.readNBytes(
+                    MAX_OBJECT_RESPONSE_SIZE + 1
+                );
+            }
+
+            if (responseBody.length > MAX_OBJECT_RESPONSE_SIZE) {
+                return recordError(contentType,
+                    Response.Status.BAD_GATEWAY,
+                    "Object service response exceeded the allowed size."
+                );
+            }
+
+            if (responseBody.length == 0) {
+                return Response.status(status)
+                    .header("Cache-Control", "no-store")
+                    .build();
+            }
+
+            String responseContentType = upstreamResponse.headers()
+                .firstValue("Content-Type")
+                .orElse(null);
+
+            if (responseContentType == null ||
+                !responseContentType.toLowerCase(Locale.ROOT)
+                    .contains("json")) {
+
+                return recordError(contentType,
+                    Response.Status.BAD_GATEWAY,
+                    "The Object service returned an unsupported response."
+                );
+            }
+
+            responseBody = removeObjectActionLinks(responseBody);
+
+            return Response.status(status)
+                .type(MediaType.APPLICATION_JSON)
+                .header("Cache-Control", "no-store")
+                .entity(responseBody)
+                .build();
+        }
+        catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            _log.error("Object API proxy request was interrupted.", exception);
+
+            return recordError(contentType,
+                Response.Status.GATEWAY_TIMEOUT,
+                "The Object service request was interrupted."
+            );
+        }
+        catch (Exception exception) {
+            _log.error("Unable to proxy an authenticated Object API request.",
+                exception);
+
+            return recordError(contentType,
+                Response.Status.BAD_GATEWAY,
+                "Unable to access the Object service."
+            );
+        }
+    }
+
+    private String getHeadlessObjectPath(
+        String contentType,
+        String objectType,
+        String method,
+        String entryId) {
+
+        if (!"circular".equalsIgnoreCase(contentType) &&
+            !"policy".equalsIgnoreCase(contentType) &&
+            !"sop".equalsIgnoreCase(contentType)) {
+
+            return null;
+        }
+
+        if ("documents".equals(objectType) &&
+            "GET".equals(method) && entryId != null &&
+            entryId.matches("\\d{1,19}")) {
+
+            return "/o/headless-delivery/v1.0/documents/" + entryId;
+        }
+
+        String collectionPath;
+
+        if ("departments".equals(objectType) &&
+            "GET".equals(method) && entryId == null) {
+
+            collectionPath = "/o/c/psbdepartmentsmasters/";
+        }
+        else if ("menus".equals(objectType) &&
+            "GET".equals(method) && entryId == null) {
+
+            if ("sop".equalsIgnoreCase(contentType)) {
+                collectionPath = "/o/c/psbmanualsopmenus/";
+            }
+            else if ("circular".equalsIgnoreCase(contentType) ||
+                "policy".equalsIgnoreCase(contentType)) {
+
+                collectionPath = "/o/c/psbcircularmenus/";
+            }
+            else {
+                return null;
+            }
+        }
+        else if ("data".equals(objectType) &&
+            ("circular".equalsIgnoreCase(contentType) ||
+                "policy".equalsIgnoreCase(contentType) ||
+                "sop".equalsIgnoreCase(contentType))) {
+
+            if ("circular".equalsIgnoreCase(contentType)) {
+                collectionPath = "/o/c/psbcirculardatas/";
+            }
+            else if ("policy".equalsIgnoreCase(contentType)) {
+                collectionPath = "/o/c/psbpoliciesdatas/";
+            }
+            else {
+                collectionPath = "/o/c/psbmanualsopdatas/";
+            }
+        }
+        else {
+            return null;
+        }
+
+        if (entryId == null) {
+            if (!"GET".equals(method) && !"POST".equals(method)) {
+                return null;
+            }
+
+            return collectionPath;
+        }
+
+        if (!entryId.matches("\\d{1,19}") ||
+            !("GET".equals(method) || "PUT".equals(method) ||
+                "PATCH".equals(method))) {
+
+            return null;
+        }
+
+        return collectionPath + entryId;
+    }
+
+    private String encodeQuery(UriInfo uriInfo) {
+        StringBuilder query = new StringBuilder();
+
+        for (String name : uriInfo.getQueryParameters().keySet()) {
+            List<String> values =
+                uriInfo.getQueryParameters().get(name);
+
+            for (String value : values) {
+                query.append(query.length() == 0 ? '?' : '&');
+                query.append(
+                    URLEncoder.encode(name, StandardCharsets.UTF_8)
+                );
+                query.append('=');
+                query.append(
+                    URLEncoder.encode(value, StandardCharsets.UTF_8)
+                );
+            }
+        }
+
+        return query.toString();
+    }
+
+    private byte[] removeObjectActionLinks(byte[] responseBody)
+        throws Exception {
+
+        String jsonString = new String(
+            responseBody, StandardCharsets.UTF_8
+        );
+        JSONObject jsonObject =
+            JSONFactoryUtil.createJSONObject(jsonString);
+
+        removeObjectActionLinks(jsonObject);
+
+        return jsonObject.toString().getBytes(
+            StandardCharsets.UTF_8
+        );
+    }
+
+    private void removeObjectActionLinks(JSONObject jsonObject) {
+        List<String> keys = new ArrayList<>();
+        Iterator<String> iterator = jsonObject.keys();
+
+        while (iterator.hasNext()) {
+            keys.add(iterator.next());
+        }
+
+        for (String key : keys) {
+            if ("actions".equals(key)) {
+                jsonObject.remove(key);
+                continue;
+            }
+
+            Object value = jsonObject.get(key);
+
+            if (value instanceof JSONObject) {
+                removeObjectActionLinks((JSONObject)value);
+            }
+            else if (value instanceof JSONArray) {
+                JSONArray jsonArray = (JSONArray)value;
+
+                for (int index = 0; index < jsonArray.length(); index++) {
+                    Object item = jsonArray.get(index);
+
+                    if (item instanceof JSONObject) {
+                        removeObjectActionLinks((JSONObject)item);
+                    }
+                }
+            }
+        }
+    }
 
     @GET
     @Path("/current-user")
@@ -446,8 +1084,7 @@ public class DocumentUploadResource {
                 );
             }
 
-            if (circularNo.isEmpty() || circularNo.length() > 50 ||
-                containsControlCharacters(circularNo)) {
+            if (!isValidRecordNumber(circularNo)) {
 
                 return recordError(contentType,
                     Response.Status.BAD_REQUEST,
@@ -503,6 +1140,13 @@ public class DocumentUploadResource {
             }
 
             if (!hasPDFSignature(fileBytes)) {
+                return recordError(contentType,
+                    Response.Status.BAD_REQUEST,
+                    "The selected Annexure file is not a valid PDF."
+                );
+            }
+
+            if (!hasValidPDFContent(fileBytes)) {
                 return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "The selected Annexure file is not a valid PDF."
@@ -827,7 +1471,7 @@ public class DocumentUploadResource {
             if (fileEntryId <= 0 ||
                 (!"English".equals(language) &&
                     !"Hindi".equals(language)) ||
-                circularNo.isEmpty() || circularNo.length() > 50 ||
+                !isValidRecordNumber(circularNo) ||
                 !isValidDepartment(sourceDepartment) ||
                 !isValidDepartment(targetDepartment) ||
                 sourceYear == null ||
@@ -1056,7 +1700,7 @@ public class DocumentUploadResource {
             if (fileEntryId <= 0 ||
                 (!"English".equals(language) &&
                     !"Hindi".equals(language)) ||
-                circularNo.isEmpty() || circularNo.length() > 50 ||
+                !isValidRecordNumber(circularNo) ||
                 !isValidDepartment(department) ||
                 year == null || !YEAR_PATTERN.matcher(year).matches() ||
                 title.isEmpty() || title.length() > 255 ||
@@ -1236,7 +1880,7 @@ public class DocumentUploadResource {
             if (fileEntryId <= 0 ||
                 (!"English".equals(language) &&
                     !"Hindi".equals(language)) ||
-                circularNo.isEmpty() || circularNo.length() > 50 ||
+                !isValidRecordNumber(circularNo) ||
                 !isValidDepartment(department) ||
                 year == null || !YEAR_PATTERN.matcher(year).matches()) {
 
@@ -1359,7 +2003,7 @@ public class DocumentUploadResource {
             folderName = folderName == null ? "" : folderName.trim();
 
             if (fileEntryId <= 0 ||
-                circularNo.isEmpty() || circularNo.length() > 50 ||
+                !isValidRecordNumber(circularNo) ||
                 !isValidDepartment(department) ||
                 !YEAR_PATTERN.matcher(year).matches()) {
 
@@ -1870,9 +2514,7 @@ public class DocumentUploadResource {
 
             // Circular number validation
 
-            if (circularNo == null ||
-                circularNo.trim().isEmpty() ||
-                circularNo.length() > 50) {
+            if (circularNo == null) {
 
                 return recordError(contentType,
                     Response.Status.BAD_REQUEST,
@@ -1881,6 +2523,13 @@ public class DocumentUploadResource {
             }
 
             circularNo = circularNo.trim();
+
+            if (!isValidRecordNumber(circularNo)) {
+                return recordError(contentType,
+                    Response.Status.BAD_REQUEST,
+                    "Invalid record number."
+                );
+            }
 
             // Year validation
 
@@ -1988,6 +2637,13 @@ public class DocumentUploadResource {
                 return recordError(contentType,
                     Response.Status.BAD_REQUEST,
                     "Maximum file size is 10 MB."
+                );
+            }
+
+            if (!hasValidUploadedContent(extension, fileBytes)) {
+                return recordError(contentType,
+                    Response.Status.UNSUPPORTED_MEDIA_TYPE,
+                    "The file content does not match a supported file format."
                 );
             }
 
@@ -2492,19 +3148,37 @@ public class DocumentUploadResource {
         }
 
         long companyId = PortalUtil.getCompanyId(request);
+        Locale locale = PortalUtil.getLocale(request);
         String normalizedDepartment =
             normalizeForUniqueness(department);
+        String cacheKey =
+            companyId + ":" + locale.toLanguageTag() + ":" +
+                normalizedDepartment;
+        Long cachedGroupId =
+            _departmentAssetLibraryGroupIds.get(cacheKey);
+
+        if (cachedGroupId != null) {
+            Group cachedGroup =
+                _groupLocalService.fetchGroup(cachedGroupId);
+
+            if (isMatchingDepartmentAssetLibrary(
+                cachedGroup, companyId, locale, normalizedDepartment)) {
+
+                return cachedGroupId;
+            }
+
+            _departmentAssetLibraryGroupIds.remove(
+                cacheKey, cachedGroupId
+            );
+        }
+
         Group departmentAssetLibrary = null;
 
         for (Group group : _groupLocalService.getGroups(
                 0, Integer.MAX_VALUE)) {
 
-            if (group.getCompanyId() != companyId || !group.isDepot() ||
-                !normalizedDepartment.equals(
-                    normalizeForUniqueness(
-                        group.getName(PortalUtil.getLocale(request))
-                    )
-                )) {
+            if (!isMatchingDepartmentAssetLibrary(
+                group, companyId, locale, normalizedDepartment)) {
 
                 continue;
             }
@@ -2519,8 +3193,28 @@ public class DocumentUploadResource {
             departmentAssetLibrary = group;
         }
 
-        return departmentAssetLibrary == null ?
-            0 : departmentAssetLibrary.getGroupId();
+        if (departmentAssetLibrary == null) {
+            return 0;
+        }
+
+        long groupId = departmentAssetLibrary.getGroupId();
+
+        _departmentAssetLibraryGroupIds.put(cacheKey, groupId);
+
+        return groupId;
+    }
+
+    private boolean isMatchingDepartmentAssetLibrary(
+        Group group,
+        long companyId,
+        Locale locale,
+        String normalizedDepartment) {
+
+        return group != null && group.getCompanyId() == companyId &&
+            group.isDepot() &&
+            normalizedDepartment.equals(
+                normalizeForUniqueness(group.getName(locale))
+            );
     }
 
     private String getDocumentRootFolder(String contentType) {
@@ -2532,12 +3226,23 @@ public class DocumentUploadResource {
             return POLICIES_FOLDER;
         }
 
+        if ("sop".equalsIgnoreCase(contentType)) {
+            return MANUAL_SOP_FOLDER;
+        }
+
         return null;
     }
 
     private String getRecordTypeName(String contentType) {
-        return "policy".equalsIgnoreCase(contentType) ?
-            "Policy" : "Circular";
+        if ("policy".equalsIgnoreCase(contentType)) {
+            return "Policy";
+        }
+
+        if ("sop".equalsIgnoreCase(contentType)) {
+            return "SOP";
+        }
+
+        return "Circular";
     }
 
     private String getRecordNumberField(String contentType) {
@@ -2552,7 +3257,16 @@ public class DocumentUploadResource {
         return department != null &&
             !department.isEmpty() &&
             department.length() <= 255 &&
-            !containsControlCharacters(department);
+            !containsControlCharacters(department) &&
+            !department.contains(" | ");
+    }
+
+    private boolean isValidRecordNumber(String recordNumber) {
+
+        return recordNumber != null && !recordNumber.isBlank() &&
+            recordNumber.length() <= 50 &&
+            !containsControlCharacters(recordNumber) &&
+            !recordNumber.contains(" | ");
     }
 
     private boolean containsFileEntry(
@@ -2937,6 +3651,163 @@ public class DocumentUploadResource {
         }
 
         return false;
+    }
+
+    private boolean hasValidUploadedContent(
+        String extension, byte[] fileBytes) {
+
+        if ("pdf".equals(extension)) {
+            return hasValidPDFContent(fileBytes);
+        }
+
+        if ("jpg".equals(extension) || "jpeg".equals(extension)) {
+            return fileBytes.length >= 5 &&
+                (fileBytes[0] & 0xFF) == 0xFF &&
+                (fileBytes[1] & 0xFF) == 0xD8 &&
+                (fileBytes[2] & 0xFF) == 0xFF &&
+                (fileBytes[fileBytes.length - 2] & 0xFF) == 0xFF &&
+                (fileBytes[fileBytes.length - 1] & 0xFF) == 0xD9;
+        }
+
+        if ("doc".equals(extension) || "xls".equals(extension)) {
+            byte[] oleSignature = {
+                (byte)0xD0, (byte)0xCF, 0x11, (byte)0xE0,
+                (byte)0xA1, (byte)0xB1, 0x1A, (byte)0xE1
+            };
+
+            if (fileBytes.length < oleSignature.length) {
+                return false;
+            }
+
+            for (int index = 0; index < oleSignature.length; index++) {
+                if (fileBytes[index] != oleSignature[index]) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if ("docx".equals(extension) || "xlsx".equals(extension)) {
+            return hasValidOfficeZipContent(extension, fileBytes);
+        }
+
+        return false;
+    }
+
+    private boolean hasValidOfficeZipContent(
+        String extension, byte[] fileBytes) {
+
+        boolean hasContentTypes = false;
+        boolean hasExpectedDocument = false;
+        int entryCount = 0;
+        long uncompressedSize = 0;
+        String contentTypes = null;
+        byte[] buffer = new byte[8192];
+
+        try (
+            ZipInputStream zipInputStream =
+                new ZipInputStream(
+                    new ByteArrayInputStream(fileBytes),
+                    StandardCharsets.UTF_8
+                )
+        ) {
+            ZipEntry zipEntry;
+
+            while ((zipEntry = zipInputStream.getNextEntry()) != null) {
+                entryCount++;
+
+                if (entryCount > MAX_ZIP_ENTRIES) {
+                    return false;
+                }
+
+                String entryName = zipEntry.getName();
+                String normalizedEntryName =
+                    entryName.toLowerCase(Locale.ROOT);
+
+                if (entryName.startsWith("/") ||
+                    entryName.contains("\\") ||
+                    Arrays.asList(entryName.split("/")).contains("..")) {
+
+                    return false;
+                }
+
+                boolean isContentTypes =
+                    "[Content_Types].xml".equals(entryName);
+                ByteArrayOutputStream contentTypesOutput =
+                    isContentTypes ? new ByteArrayOutputStream() : null;
+
+                while (true) {
+                    int bytesRead = zipInputStream.read(buffer);
+
+                    if (bytesRead < 0) {
+                        break;
+                    }
+
+                    uncompressedSize += bytesRead;
+
+                    if (uncompressedSize >
+                        MAX_UNCOMPRESSED_OFFICE_SIZE) {
+
+                        return false;
+                    }
+
+                    if (contentTypesOutput != null) {
+                        if (contentTypesOutput.size() + bytesRead >
+                            1024 * 1024) {
+
+                            return false;
+                        }
+
+                        contentTypesOutput.write(
+                            buffer, 0, bytesRead
+                        );
+                    }
+                }
+
+                if (isContentTypes) {
+                    if (hasContentTypes) {
+                        return false;
+                    }
+
+                    hasContentTypes = true;
+                    contentTypes = contentTypesOutput.toString(
+                        StandardCharsets.UTF_8
+                    ).toLowerCase(Locale.ROOT);
+                }
+
+                if ("docx".equals(extension) &&
+                    "word/document.xml".equals(normalizedEntryName)) {
+
+                    hasExpectedDocument = true;
+                }
+
+                if ("xlsx".equals(extension) &&
+                    "xl/workbook.xml".equals(normalizedEntryName)) {
+
+                    hasExpectedDocument = true;
+                }
+            }
+        }
+        catch (IOException exception) {
+            return false;
+        }
+
+        return hasContentTypes && hasExpectedDocument &&
+            contentTypes != null && !contentTypes.isBlank();
+    }
+
+    private boolean hasValidPDFContent(byte[] fileBytes) {
+        if (!hasPDFSignature(fileBytes)) {
+            return false;
+        }
+
+        try (PDDocument document = Loader.loadPDF(fileBytes)) {
+            return document.getNumberOfPages() > 0;
+        }
+        catch (IOException exception) {
+            return false;
+        }
     }
 
     private boolean hasPDFSignature(byte[] fileBytes) {
